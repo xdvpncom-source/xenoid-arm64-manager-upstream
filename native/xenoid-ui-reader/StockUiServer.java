@@ -29,6 +29,7 @@ public final class StockUiServer {
     private final File directory;
     private final Class<?> commandClass;
     private final Method runMethod;
+    private final boolean android15;
 
     private StockUiServer(File directory) throws Exception {
         this.directory = directory;
@@ -44,6 +45,117 @@ public final class StockUiServer {
         commandClass = Class.forName("com.android.commands.uiautomator.DumpCommand");
         runMethod = commandClass.getMethod("run", String[].class);
         if (runMethod.getReturnType() != Void.TYPE) throw new IOException("stock_method_signature");
+        android15 = Class.forName("android.os.Build$VERSION").getField("SDK_INT").getInt(null) >= 35;
+    }
+
+    /** Own a fresh connection without Android15's single-use shell wrapper.
+     * Its connect() unconditionally prepares the main Looper, which cannot be
+     * repeated in a persistent JVM. Use the same public framework lifecycle,
+     * prepare that Looper once, and retain ownership of every handler thread.
+     */
+    private static final class AutomationSession {
+        final boolean modern;
+        Object wrapper;
+        Object automation;
+        Thread handler;
+        boolean connectionAttempted;
+
+        AutomationSession(boolean modern) { this.modern = modern; }
+
+        void connect() throws Exception {
+            if (!modern) {
+                wrapper = Class.forName("com.android.uiautomator.core.UiAutomationShellWrapper")
+                        .getConstructor().newInstance();
+                connectionAttempted = true;
+                call(wrapper, "connect");
+                automation = call(wrapper, "getUiAutomation");
+                return;
+            }
+            Class<?> looper = Class.forName("android.os.Looper");
+            if (looper.getMethod("getMainLooper").invoke(null) == null) {
+                looper.getMethod("prepareMainLooper").invoke(null);
+            }
+            handler = (Thread) Class.forName("android.os.HandlerThread")
+                    .getConstructor(String.class).newInstance("XenoidUiAutomation");
+            handler.start();
+            Object connection = Class.forName("android.app.UiAutomationConnection").getConstructor().newInstance();
+            automation = Class.forName("android.app.UiAutomation")
+                    .getConstructor(looper, Class.forName("android.app.IUiAutomationConnection"))
+                    .newInstance(call(handler, "getLooper"), connection);
+            connectionAttempted = true;
+            call(automation, "connect");
+        }
+
+        void disconnect() throws Exception {
+            if (!modern) {
+                if (connectionAttempted) call(wrapper, "disconnect");
+                return;
+            }
+            Exception failure = null;
+            try {
+                if (connectionAttempted) call(automation, "disconnect");
+            } catch (Exception exception) { failure = exception; }
+            finally {
+                if (handler != null) {
+                    try {
+                        call(handler, "quit");
+                        handler.join(1000);
+                        if (handler.isAlive()) throw new IOException("stock_session_cleanup_failed");
+                    } catch (Exception exception) { if (failure == null) failure = exception; }
+                }
+            }
+            if (failure != null) throw failure;
+        }
+    }
+
+    private void dumpAndroid15(int flags, File target) throws Exception {
+        AutomationSession session = new AutomationSession(true);
+        Object root = null;
+        try {
+            session.connect();
+            Object automation = session.automation;
+            Class<?> infoClass = Class.forName("android.accessibilityservice.AccessibilityServiceInfo");
+            Object info = call(automation, "getServiceInfo");
+            int included = infoClass.getField("FLAG_INCLUDE_NOT_IMPORTANT_VIEWS").getInt(null);
+            int serviceFlags = infoClass.getField("flags").getInt(info);
+            infoClass.getField("flags").setInt(info, (flags & 1) == 0 ? serviceFlags | included : serviceFlags & ~included);
+            automation.getClass().getMethod("setServiceInfo", infoClass).invoke(automation, info);
+            try {
+                automation.getClass().getMethod("waitForIdle", long.class, long.class)
+                        .invoke(automation, 1000L, 10000L);
+            } catch (InvocationTargetException exception) {
+                if (exception.getCause() instanceof java.util.concurrent.TimeoutException) return;
+                throw exception;
+            }
+            Class<?> displays = Class.forName("android.hardware.display.DisplayManagerGlobal");
+            Object displayManager = displays.getMethod("getInstance").invoke(null);
+            Class<?> dumper = Class.forName("com.android.uiautomator.core.AccessibilityNodeInfoDumper");
+            if ((flags & 2) != 0) {
+                info = call(automation, "getServiceInfo");
+                int allWindows = infoClass.getField("FLAG_RETRIEVE_INTERACTIVE_WINDOWS").getInt(null);
+                infoClass.getField("flags").setInt(info, infoClass.getField("flags").getInt(info) | allWindows);
+                automation.getClass().getMethod("setServiceInfo", infoClass).invoke(automation, info);
+                dumper.getMethod("dumpWindowsToFile", Class.forName("android.util.SparseArray"), File.class, displays)
+                        .invoke(null, call(automation, "getWindowsOnAllDisplays"), target, displayManager);
+            } else {
+                root = call(automation, "getRootInActiveWindow");
+                if (root == null) return;
+                Object display = displays.getMethod("getRealDisplay", int.class).invoke(displayManager, 0);
+                Class<?> pointClass = Class.forName("android.graphics.Point");
+                Object size = pointClass.getConstructor().newInstance();
+                display.getClass().getMethod("getRealSize", pointClass).invoke(display, size);
+                dumper.getMethod("dumpWindowToFile", Class.forName("android.view.accessibility.AccessibilityNodeInfo"),
+                                File.class, int.class, int.class, int.class)
+                        .invoke(null, root, target, integer(display, "getRotation"),
+                                pointClass.getField("x").getInt(size), pointClass.getField("y").getInt(size));
+            }
+        } finally {
+            if (root != null) {
+                try { call(root, "recycle"); } catch (Exception ignored) { }
+            }
+            try { session.disconnect(); }
+            catch (Exception cleanup) { throw new IOException("stock_session_cleanup_failed", cleanup); }
+        }
     }
 
     private byte[] dump(int flags) throws Exception {
@@ -53,11 +165,15 @@ public final class StockUiServer {
             if ((flags & 1) != 0) args.add("--compressed");
             if ((flags & 2) != 0) args.add("--windows");
             args.add(target.getAbsolutePath());
-            Object command = commandClass.getConstructor().newInstance();
-            try {
-                runMethod.invoke(command, (Object) args.toArray(new String[args.size()]));
-            } catch (InvocationTargetException exception) {
-                throw new IOException("stock_dump_exception");
+            if (android15) {
+                dumpAndroid15(flags, target);
+            } else {
+                Object command = commandClass.getConstructor().newInstance();
+                try {
+                    runMethod.invoke(command, (Object) args.toArray(new String[args.size()]));
+                } catch (InvocationTargetException exception) {
+                    throw new IOException("stock_dump_exception");
+                }
             }
             long size = target.length();
             if (size <= 0) throw new IOException("stock_dump_no_xml");
@@ -191,18 +307,16 @@ public final class StockUiServer {
     private byte[] navigation(int displayId, int sequence) throws Exception {
         NavDiagnostic diagnostic = new NavDiagnostic();
         String diagnosticOutcome = "unknown";
-        Object wrapper = null;
+        AutomationSession session = new AutomationSession(android15);
         boolean connectionAttempted = false;
         Exception original = null;
         List<Object> nodes = new ArrayList<Object>();
         List<Object> acquiredWindows = new ArrayList<Object>();
         List<?> windows = null;
         try {
-            wrapper = Class.forName("com.android.uiautomator.core.UiAutomationShellWrapper")
-                    .getConstructor().newInstance();
             connectionAttempted = true;
-            call(wrapper, "connect");
-            Object automation = call(wrapper, "getUiAutomation");
+            session.connect();
+            Object automation = session.automation;
             Object info = call(automation, "getServiceInfo");
             Class<?> infoClass = Class.forName("android.accessibilityservice.AccessibilityServiceInfo");
             int flags = infoClass.getField("flags").getInt(info);
@@ -326,7 +440,7 @@ public final class StockUiServer {
                 try { call(value, "recycle"); } catch (Exception ignored) { }
             }
             if (connectionAttempted) {
-                try { call(wrapper, "disconnect"); }
+                try { session.disconnect(); }
                 catch (Exception cleanup) {
                     // A failed wrapper disconnect may leave its handler alive.
                     // Retire this JVM/pipe instead of reporting synchronized
@@ -401,7 +515,7 @@ public final class StockUiServer {
                 } catch (Exception failure) {
                     String code = failure instanceof IOException ? failure.getMessage() : "stock_dump_exception";
                     if (code == null || !code.matches("[a-z_]{1,80}")) code = "stock_dump_exception";
-                    boolean fatal = "nav_cleanup_failed".equals(code);
+                    boolean fatal = "nav_cleanup_failed".equals(code) || "stock_session_cleanup_failed".equals(code);
                     reply(out, sequence, fatal ? 2 : 1, code.getBytes(StandardCharsets.US_ASCII));
                     if (fatal) break;
                 }

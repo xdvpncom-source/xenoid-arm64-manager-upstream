@@ -15,8 +15,31 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 MAGIC = 0x58554931
 STUBS = {
+'android/os/Build.java': '''package android.os;
+public class Build {public static class VERSION {public static int SDK_INT=Integer.getInteger("fixture.sdk",13);}}''',
+'android/os/Looper.java': '''package android.os;
+public class Looper {private static Looper main;
+public static Looper getMainLooper(){return main;}
+public static void prepareMainLooper(){if(main!=null)throw new IllegalStateException("main looper already prepared");
+main=new Looper();fixture.Trace.add("main_looper_prepare");}}''',
+'android/os/HandlerThread.java': '''package android.os;
+public class HandlerThread extends Thread {private boolean done=false;private Looper looper=new Looper();
+public HandlerThread(String name){super(name);}
+public synchronized void run(){fixture.Trace.add("native_handler_start");while(!done){try{wait();}catch(InterruptedException e){return;}}
+fixture.Trace.add("native_handler_stop");}
+public Looper getLooper(){return looper;}
+public synchronized boolean quit(){done=true;notifyAll();return true;}}''',
+'android/app/IUiAutomationConnection.java': '''package android.app;public interface IUiAutomationConnection {}''',
+'android/app/UiAutomationConnection.java': '''package android.app;
+public class UiAutomationConnection implements IUiAutomationConnection {public UiAutomationConnection(){}}''',
 'android/graphics/Rect.java': '''package android.graphics;
 public class Rect { public int left,top,right,bottom; }''',
+'android/graphics/Point.java': '''package android.graphics;public class Point {public int x,y;}''',
+'android/view/Display.java': '''package android.view;public class Display {
+public int getRotation(){return 0;}public void getRealSize(android.graphics.Point p){p.x=100;p.y=100;}}''',
+'android/hardware/display/DisplayManagerGlobal.java': '''package android.hardware.display;
+public class DisplayManagerGlobal {public static DisplayManagerGlobal getInstance(){return new DisplayManagerGlobal();}
+public android.view.Display getRealDisplay(int id){return new android.view.Display();}}''',
 'android/accessibilityservice/AccessibilityServiceInfo.java': '''package android.accessibilityservice;
 public class AccessibilityServiceInfo { public int flags=0;
 public static int FLAG_RETRIEVE_INTERACTIVE_WINDOWS=64,FLAG_REPORT_VIEW_IDS=16,FLAG_INCLUDE_NOT_IMPORTANT_VIEWS=2; }''',
@@ -37,16 +60,30 @@ public Object valueAt(int index){return fixture.Trace.mode.equals("badlist")?"in
 public Object get(int id) {return fixture.Trace.mode.equals("emptydisplays")?null:id==0?values:null;} }''',
 'android/app/UiAutomation.java': '''package android.app;
 import fixture.Trace;import android.accessibilityservice.AccessibilityServiceInfo;
-public class UiAutomation {public AccessibilityServiceInfo getServiceInfo(){return new AccessibilityServiceInfo();}
-public void setServiceInfo(AccessibilityServiceInfo i){if(i.flags!=82)throw new RuntimeException("flags");Trace.add("clear_cache_flags");}
+public class UiAutomation {
+public UiAutomation(){}
+private static int connections=0;private int connection;
+public UiAutomation(android.os.Looper l,IUiAutomationConnection c){if(android.os.Looper.getMainLooper()==null)throw new RuntimeException("main looper missing");
+if(Trace.mode.equals("nativeconstructorfail"))throw new RuntimeException("constructor");}
+public void connect(){connection=++connections;Trace.add("native_connect");if(Trace.mode.equals("nativeconnectfail"))throw new RuntimeException("connect");}
+public void disconnect(){Trace.add("native_disconnect");if(Trace.mode.equals("disconnectfail")||Trace.mode.equals("navdisconnectfail")&&connection==2)throw new RuntimeException("cleanup");}
+private AccessibilityServiceInfo info=new AccessibilityServiceInfo();
+public AccessibilityServiceInfo getServiceInfo(){return info;}
+public void setServiceInfo(AccessibilityServiceInfo i){if(i.flags!=82&&i.flags!=2&&i.flags!=0&&i.flags!=64&&i.flags!=66)throw new RuntimeException("flags");
+Trace.add(i.flags==82?"clear_cache_flags":"dump_flags_"+i.flags);}
 public void waitForIdle(long quiet,long total) throws java.util.concurrent.TimeoutException {
+if(quiet==1000L&&total==10000L){Trace.add("stock_wait");
+if(Trace.mode.equals("dumpidlefault"))throw new IllegalStateException("idle failed");
+if(Trace.mode.equals("dumpidletimeout"))throw new java.util.concurrent.TimeoutException("busy UI");return;}
 if(quiet!=250L||total!=1000L)throw new IllegalArgumentException("unbounded bridge wait");Trace.add("bridge_wait");
 if(Trace.mode.equals("idletimeout")||Trace.mode.equals("idletimeout_nullroot"))throw new java.util.concurrent.TimeoutException("busy UI");
 if(Trace.mode.equals("idlefault"))throw new IllegalStateException("connection failed");}
+public android.view.accessibility.AccessibilityNodeInfo getRootInActiveWindow(){Trace.add("active_root_dump");
+return Trace.mode.equals("dumpnullroot")?null:new android.view.accessibility.AccessibilityNodeInfo(0);}
 public android.util.SparseArray getWindowsOnAllDisplays(){Trace.add("windows_metadata");return new android.util.SparseArray();}}''',
 'com/android/uiautomator/core/UiAutomationShellWrapper.java': '''package com.android.uiautomator.core;
 import fixture.Trace;public class UiAutomationShellWrapper {
-public void connect(){Trace.add("connect");}
+public void connect(){Trace.add("connect");if(android.os.Build.VERSION.SDK_INT>=35)android.os.Looper.prepareMainLooper();}
 public android.app.UiAutomation getUiAutomation(){return new android.app.UiAutomation();}
 public void disconnect(){Trace.add("disconnect");if(Trace.mode.equals("disconnectfail"))throw new RuntimeException("cleanup");}}''',
 'android/view/accessibility/AccessibilityWindowInfo.java': '''package android.view.accessibility;
@@ -82,6 +119,16 @@ import java.nio.file.*;import java.nio.charset.StandardCharsets;import fixture.T
 public class DumpCommand {public void run(String[] args){try{Trace.add("stock_dump_"+(args.length-1));
 Files.write(Paths.get(args[args.length-1]),"<hierarchy/>".getBytes(StandardCharsets.US_ASCII));}
 catch(Exception e){throw new RuntimeException(e);}}}''',
+'com/android/uiautomator/core/AccessibilityNodeInfoDumper.java': '''package com.android.uiautomator.core;
+import java.io.*;import java.nio.file.*;import java.nio.charset.StandardCharsets;import fixture.Trace;
+public class AccessibilityNodeInfoDumper {
+public static void dumpWindowToFile(android.view.accessibility.AccessibilityNodeInfo n,File f,int r,int w,int h)throws IOException{
+Trace.add("platform_dump_normal");if(w!=100||h!=100||r!=0)throw new RuntimeException("geometry");
+if(Trace.mode.equals("dumpserializerfault"))throw new RuntimeException("serializer");
+Files.write(f.toPath(),"<hierarchy/>".getBytes(StandardCharsets.US_ASCII));}
+public static void dumpWindowsToFile(android.util.SparseArray a,File f,android.hardware.display.DisplayManagerGlobal d)throws IOException{
+Trace.add("platform_dump_windows");if(Trace.mode.equals("dumpserializerfault"))throw new RuntimeException("serializer");
+Files.write(f.toPath(),"<displays/>".getBytes(StandardCharsets.US_ASCII));}}''',
 }
 
 
@@ -109,7 +156,7 @@ class JavaNavigationProtocol(unittest.TestCase):
     def tearDownClass(cls):
         cls.temporary.cleanup()
 
-    def run_helper(self, mode='ok', nav_requests=1):
+    def run_helper(self, mode='ok', nav_requests=1, sdk=13):
         with tempfile.TemporaryDirectory(prefix='xenoid-nav-pipe-') as temporary:
             private = Path(temporary) / 'private'
             private.mkdir(mode=0o700)
@@ -118,7 +165,8 @@ class JavaNavigationProtocol(unittest.TestCase):
             request = (struct.pack('>IIB', MAGIC, 1, 2) + b''.join(struct.pack('>IIBi', MAGIC, index+2, 4, 0)for index in range(nav_requests))
                        + struct.pack('>IIB', MAGIC, nav_requests+2, 0) + struct.pack('>IIB', MAGIC, nav_requests+3, 127))
             result = subprocess.run([shutil.which('java'), '-Xmx128m', '-Dfixture.mode=' + mode,
-                '-Dfixture.trace=' + str(trace), '-cp', str(self.classes), 'org.xenoid.qa.StockUiServer', str(private)],
+                '-Dfixture.trace=' + str(trace), '-Dfixture.sdk=' + str(sdk),
+                '-cp', str(self.classes), 'org.xenoid.qa.StockUiServer', str(private)],
                 input=request, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=12)
             self.assertEqual(result.returncode, 0, result.stderr.decode())
             frames, data = [], result.stdout
@@ -133,6 +181,68 @@ class JavaNavigationProtocol(unittest.TestCase):
             self.assertEqual(list(private.iterdir()), [], 'Per-request XML must be deleted')
             self.last_stderr = result.stderr
             return frames, trace.read_text().splitlines()
+
+    def test_android15_repeated_stock_dumps_and_navigation_have_owned_fresh_sessions(self):
+        frames, trace = self.run_helper(nav_requests=2, sdk=35)
+        self.assertEqual([(seq, status) for seq, status, _ in frames], [(n, 0) for n in range(6)])
+        self.assertEqual(frames[1][2], b'<displays/>')
+        self.assertEqual(frames[4][2], b'<hierarchy/>')
+        self.assertEqual(trace.count('main_looper_prepare'), 1)
+        self.assertEqual(trace.count('native_connect'), 4)
+        self.assertEqual(trace.count('native_disconnect'), 4)
+        self.assertEqual(trace.count('native_handler_start'), 4)
+        self.assertEqual(trace.count('native_handler_stop'), 4)
+        self.assertEqual(trace.count('clear_cache_flags'), 2)
+        self.assertEqual(trace.count('root_bypass_0'), 2)
+        self.assertEqual(trace.count('refresh_1'), 4)
+        self.assertNotIn('connect', trace, 'Android15 must not call its single-use shell wrapper')
+        self.assertNotIn('stock_dump_0', trace)
+        self.assertNotIn('stock_dump_1', trace)
+
+    def test_android15_dump_failures_disconnect_and_reap_every_handler(self):
+        for mode, code in [('dumpidlefault', b'stock_dump_exception'),
+                           ('dumpidletimeout', b'stock_dump_no_xml'),
+                           ('dumpserializerfault', b'stock_dump_exception'),
+                           ('nativeconnectfail', b'stock_dump_exception')]:
+            with self.subTest(mode=mode):
+                frames, trace = self.run_helper(mode, nav_requests=0, sdk=35)
+                self.assertEqual(frames[1][1:], (1, code))
+                self.assertEqual(frames[2][1:], (1, code))
+                self.assertEqual(trace.count('native_connect'), 2)
+                self.assertEqual(trace.count('native_disconnect'), 2)
+                self.assertEqual(trace.count('native_handler_stop'), 2)
+                self.assertEqual(trace.count('main_looper_prepare'), 1)
+
+    def test_android15_null_root_is_no_xml_without_reusing_a_stale_hierarchy(self):
+        frames, trace = self.run_helper('dumpnullroot', nav_requests=0, sdk=35)
+        self.assertEqual(frames[1], (1, 0, b'<displays/>'))
+        self.assertEqual(frames[2], (2, 1, b'stock_dump_no_xml'))
+        self.assertEqual(trace.count('native_connect'), 2)
+        self.assertEqual(trace.count('native_disconnect'), 2)
+        self.assertEqual(trace.count('native_handler_stop'), 2)
+
+    def test_android15_unproven_dump_disconnect_retires_the_protocol(self):
+        frames, trace = self.run_helper('disconnectfail', sdk=35)
+        self.assertEqual(frames[-1], (1, 2, b'stock_session_cleanup_failed'))
+        self.assertEqual(len(frames), 2)
+        self.assertEqual(trace.count('native_handler_stop'), 1)
+        self.assertNotIn('clear_cache_flags', trace)
+
+    def test_android15_constructor_failure_still_reaps_the_started_handler(self):
+        frames, trace = self.run_helper('nativeconstructorfail', nav_requests=0, sdk=35)
+        self.assertEqual(frames[1], (1, 1, b'stock_dump_exception'))
+        self.assertEqual(frames[2], (2, 1, b'stock_dump_exception'))
+        self.assertEqual(trace.count('native_handler_start'), 2)
+        self.assertEqual(trace.count('native_handler_stop'), 2)
+        self.assertNotIn('native_connect', trace)
+
+    def test_android15_unproven_navigation_disconnect_retires_the_protocol(self):
+        frames, trace = self.run_helper('navdisconnectfail', sdk=35)
+        self.assertEqual(frames[-1], (2, 2, b'nav_cleanup_failed'))
+        self.assertEqual(len(frames), 3)
+        self.assertEqual(trace.count('native_connect'), 2)
+        self.assertEqual(trace.count('native_disconnect'), 2)
+        self.assertEqual(trace.count('native_handler_stop'), 2)
 
     def test_real_java_protocol_fresh_cache_reads_only_nav_and_preserves_legacy(self):
         frames, trace = self.run_helper()

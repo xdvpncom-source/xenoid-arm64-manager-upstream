@@ -25,7 +25,7 @@ class TestAutomation(unittest.TestCase):
         self.payload = {name:(ROOT/"qa"/name).read_text() for name in
                         ["script_host.py", "script_runtime.py", "qa_graphics.py", "identity_reservations.py",
                          "qa_ui_preferences.py", "qa_host_memory.py", "qa_resource_runtime.py",
-                         "qa_profile_runtime.py"]}
+                         "qa_profile_runtime.py", "qa_ui_reader.py"]}
         self.ssh = Mock()
         self.ssh.root.return_value = SimpleNamespace(stdout=json.dumps(profile).encode(), code=0)
         self.staged = panel.automation_files(self.ssh, self.payload)
@@ -99,6 +99,21 @@ class TestAutomation(unittest.TestCase):
         self.assertEqual(after["_OVERLAY_NOTICES"] - before["_OVERLAY_NOTICES"],
                          {"kernel_telemetry", "telemetry"})
         self.assertFalse(before["_OVERLAY_NOTICES"] - after["_OVERLAY_NOTICES"])
+
+    def test_official_ui_reader_preserves_host_owner_and_embeds_matching_guest(self):
+        original = self.payload["qa_ui_reader.py"]
+        adapted = self.staged["qa_ui_reader.py"]
+        names = ("JAR_SHA256 = ", "JAR_GZIP_BASE64 = ")
+        self.assertEqual([line for line in original.splitlines() if not line.startswith(names)],
+                         [line for line in adapted.splitlines() if not line.startswith(names)])
+        namespace = {"__name__": "official_ui_reader_test"}
+        exec(compile(adapted, "qa_ui_reader.py", "exec"), namespace)
+        artifact = namespace["jar_bytes"]()
+        self.assertTrue(artifact.startswith(b"PK\x03\x04"))
+        self.assertEqual(hashlib.sha256(artifact).hexdigest(), panel.UI_JAR_SHA256)
+        self.assertEqual(hashlib.sha256((ROOT/"native/xenoid-ui-reader/StockUiServer.java").read_bytes()).hexdigest(),
+                         panel.UI_SOURCE_SHA256)
+        self.assertNotEqual(namespace["JAR_SHA256"], "a16ec9acfc003aad1f5fa4d5103dc7932aec5cc48ef3231c5337444328bac2ca")
 
     def test_preferences_accepts_complete_official_notice_prefix(self):
         preferences = {}
@@ -270,7 +285,8 @@ class TestAutomation(unittest.TestCase):
     def test_new_scoped_helper_source_pins_reject_unknown_versions(self):
         for name, message in (("qa_host_memory.py", "host VM helper"),
                               ("qa_resource_runtime.py", "resource helper"),
-                              ("qa_profile_runtime.py", "profile helper")):
+                              ("qa_profile_runtime.py", "profile helper"),
+                              ("qa_ui_reader.py", "UI reader")):
             with self.subTest(helper=name), self.assertRaisesRegex(RuntimeError, message):
                 panel.automation_files(self.ssh, {**self.payload, name: "different"})
 

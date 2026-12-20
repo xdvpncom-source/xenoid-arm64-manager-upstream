@@ -238,7 +238,7 @@ class NativeTransactionGuardTests(unittest.TestCase):
 
         files = {name: (ROOT / "qa" / name).read_text() for name in
                  ("script_host.py", "script_runtime.py", "qa_graphics.py", "identity_reservations.py", "qa_ui_preferences.py",
-                  "qa_host_memory.py", "qa_resource_runtime.py", "qa_profile_runtime.py")}
+                  "qa_host_memory.py", "qa_resource_runtime.py", "qa_profile_runtime.py", "qa_ui_reader.py")}
         ssh = Mock()
         ssh.root.return_value = SimpleNamespace(stdout=json.dumps(profile).encode(), code=0)
         staged = panel.automation_files(ssh, files)

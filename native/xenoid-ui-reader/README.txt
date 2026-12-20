@@ -1,21 +1,28 @@
 Xenoid stock UI reader
 
-StockUiServer is a private stdin/stdout bridge to the Android image's own
-com.android.commands.uiautomator.DumpCommand.run(String[]). It adds no gesture
-implementation, UI backend, APK or listening socket. Each request uses the
-stock connect, idle wait, dump and disconnect code; only the app_process JVM
-is reused. Normal D and all-interactive-windows W remain distinct results.
+StockUiServer is a private stdin/stdout bridge to the Android image's own UI
+dumper. Android13 invokes com.android.commands.uiautomator.DumpCommand.run(String[]).
+Android15's UiAutomationShellWrapper.connect() prepares the main Looper on every
+call, so a second call in one JVM fails. On SDK35 and later, this server prepares
+the public main Looper once and owns a fresh UiAutomationConnection and handler
+thread for each request. It uses the same service flags, idle wait and platform
+AccessibilityNodeInfoDumper methods as DumpCommand. Every session disconnects,
+quits and joins its handler before replying. No framework field is patched or
+reset. A cleanup failure retires the pipe for the existing fenced host cleanup.
+It adds no gesture implementation, UI backend, APK or listening socket. Only the
+app_process JVM is reused. Normal D and all-interactive-windows W remain distinct results.
 A separate rare readonly navigation request uses a new connection in this SAME
 JVM to reacquire only SystemUI Back. Normal dumps never send that extra request.
 
-Build used for the embedded artifact:
+Build command for the reviewed artifact:
   JDK17.0.21.0.3 javac --release8; Android SDK Build Tools36.0.0 d8 --min-api26.
   python3 native/xenoid-ui-reader/build.py --javac /path/to/jdk17/bin/javac \
     --d8 /path/to/android-sdk/build-tools/36.0.0/d8 --output /tmp/stock-ui.jar
-  SHA256:6290d1500fd1012019556a63c8993c048bccd76e42f0f4c40928fa548f9d12d0
-  JAR size:9974bytes. Only classes.dex is packaged. Desktop test fixtures are
-  not included. qa/qa_ui_reader.py embeds deterministic gzip/base64 bytes and
-  checks the JAR SHA before use; update the pin only with a reviewed rebuild.
+  Only classes.dex is packaged. Desktop test fixtures are not included.
+  The legacy qa/qa_ui_reader.py embeds and pins its reviewed Android13 artifact.
+  Official-host adaptation pins that original helper and replaces only its two
+  embedded-artifact constants with the reviewed Android15-compatible JAR.
+  Deterministic gzip/base64 bytes and a SHA256 check remain mandatory.
 
 Protocol (big endian): request is magic0x58554931, uint32sequence, uint8flags.
 Flags0=stocknormal,1=compressed,2=--windows,3=both,127=quit. Flag4 is followed
@@ -33,6 +40,8 @@ from the provider and the selected Back is refreshed again at the end. No app
 root is read. At most128 nodes/depth16,128 window records/16displays and16KiB
 reply are accepted. Every acquired node/window is recycled and the wrapper
 disconnects; disconnect failure retires the JVM/pipe for fenced host cleanup.
+The Android15 session factory also gives each navigation request its own fresh
+connection, with the same cache bypass, node refresh and recycling checks.
 The host never starts a reader for this request. It requires identical offered
 Back bounds/layer/frame, fresh WM/InputDispatcher routing to SystemUI,
 and an unexpired five-second lease INCLUDING mapping/read/verification time.

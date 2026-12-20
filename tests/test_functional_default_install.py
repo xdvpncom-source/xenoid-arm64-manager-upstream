@@ -8,7 +8,7 @@ import io
 import json
 import os
 from pathlib import Path
-from legacy_entrypoints import legacy_entrypoint
+from legacy_entrypoints import legacy_entrypoint, legacy_root
 import subprocess
 import sys
 import tarfile
@@ -90,8 +90,10 @@ def checked_host_entry(v4):
   root=root.replace(b'cpu-vulkan-ds/entry.sh',b'mesa-yuv/defaults/entry.sh')
   root=root.replace(b'xenoid-cpu-vulkan-ds-install.sh',b'xenoid-mesa-yuv-install.sh')
   root=root.replace(I.sha(entry).encode(),I.sha(yuv).encode())
+ # These expected entry bytes belong to the frozen legacy snapshot, including
+ # its QA manifest. Active release manifest validation uses the current tree.
  return root.replace(b'qa_manifest_sha256=63456918a9bacef14bf7ad255023271280bbd19f64343609043259af6df3f40d',
-                     b'qa_manifest_sha256='+I.sha((ROOT/'qa/manifest.sha256').read_bytes()).encode())
+                     b'qa_manifest_sha256='+I.sha((legacy_root()/'qa/manifest.sha256').read_bytes()).encode())
 
 def entry_url(successor,controller=False):
  if successor and not controller and (YUV/'entry.sh').is_file():
