@@ -7,6 +7,8 @@ from remote import RemoteError
 
 LAUNCHER = "/usr/local/bin/xenoid-fleet"
 GRAPHICS_SHA256 = "311aef17df2d13d20d8a1edb5155b3f1caa6565d7206e6fb0c288cf56d8eaefb"
+RESERVATIONS_SHA256 = "dbb5349342a3a886bfe4528c565f1f210195815961f13b2d1a301bd8a95d3f8e"
+SPEC_PIN = "e6e3980c8d91179b0c10fcb3caf6f9629d531e1d7100b81c7eced5f6b7ddad6f"
 MARKER = "/opt/xenoid-fleet/official-upstream.json"
 PIN = "0a76ed95c3555cce945873b9591fba7e3ea2eb36"
 SCHEMA = "dev.xenoid.fleet.official-upstream/v1"
@@ -54,7 +56,7 @@ def capacity(ssh, count):
 
 
 def automation_files(ssh, files):
-    """Keep the controller's original script host, SDK, scheduler and payload."""
+    """Adapt pinned worker infrastructure while preserving the user script SDK."""
     if not official(ssh):
         return files
     source = files["qa_graphics.py"]
@@ -63,9 +65,56 @@ def automation_files(ssh, files):
     start = source.index("def worker_boundary(")
     end = source.index("def main(", start)
     boundary = Path(__file__).with_name("upstream_worker.py").read_text(encoding="utf-8")
-    candidate = source[:start] + boundary + "\n\n" + source[end:]
+    loader = Path(__file__).with_name("upstream_regeneration.py").read_text(encoding="utf-8")
+    candidate = source[:start] + boundary + "\n\n" + loader + "\n\n" + source[end:]
     compile(candidate, "qa_graphics.py", "exec")
-    return {**files, "qa_graphics.py": candidate}
+    worker = files.get("script_host.py", "")
+    if hashlib.sha256(worker.encode()).hexdigest() != SPEC_PIN:
+        raise RemoteError("Unsupported panel script host. Check the controller version.")
+    start = worker.index("    @staticmethod\n    def regeneration_cli():")
+    end = worker.index("\n    def regeneration_binding(", start)
+    bridge = ("    @staticmethod\n"
+              "    def regeneration_cli():\n"
+              "        from qa_graphics import load_cli\n"
+              "        return load_cli(UPSTREAM)\n")
+    worker = worker[:start] + bridge + worker[end:]
+    start = worker.index("    def managed_identity_gate(")
+    end = worker.index("\n    def _regenerate(", start)
+    gate = ("    def managed_identity_gate(self, manager, store, key, receipt, deadline):\n"
+            "        from qa_graphics import official_native_gate\n"
+            "        return official_native_gate(self.config, store, key, receipt)\n")
+    worker = worker[:start] + gate + worker[end:]
+    binding_check = ('            if receipt is not None and receipt.get("binding") != binding:\n'
+                     '                raise RuntimeIdentityError("The regeneration receipt belongs to a different runtime")\n')
+    worker = worker.replace(binding_check, binding_check +
+        "            self.managed_identity_gate(manager, store, operation_key, receipt or {}, deadline)\n", 1)
+    state_read = "            live_state = native_journal(manager.context).load()\n"
+    worker = worker.replace(state_read, state_read +
+        "            from qa_graphics import official_operation_id\n"
+        "            operation_id = official_operation_id(self.config, operation_key, receipt, live_state)\n", 1)
+    worker = worker.replace("                                      dry_run=False, _operation_lock_held=True)",
+                            "                                      dry_run=False, json_output=True, _operation_lock_held=True, operation_id=operation_id)", 1)
+    worker = worker.replace("cli._write_up_progress = lambda _event: None",
+                            "cli._write_up_progress = lambda _event, **_options: None")
+    compile(worker, "script_host.py", "exec")
+    # On a fresh stock guest, net.hostname may be empty and Android can
+    # withhold its Bluetooth address. Only the iteration-start hook differs.
+    # Inventory, profile changes, reservations and recovery keep the full
+    # original readback and cannot accept a runtime check as a profile.
+    reservations = files.get("identity_reservations.py", "")
+    if hashlib.sha256(reservations.encode()).hexdigest() != RESERVATIONS_SHA256:
+        raise RemoteError("Unsupported panel identity helper. Check the controller version.")
+    start = reservations.index("def publish_observation(")
+    hook = ("def publish_observation(folder, config, manager):\n"
+            "    from qa_graphics import verify_official_start\n"
+            "    return verify_official_start(folder, config, manager)\n\n\n")
+    # Keep NativeGate.finalize routed to the original profile writer. Only
+    # script_host's import at iteration start should resolve to the new hook.
+    profile = reservations[start:].replace("publish_observation(", "publish_profile_observation(")
+    adapted = reservations[:start] + hook + profile
+    compile(adapted, "identity_reservations.py", "exec")
+    return {**files, "qa_graphics.py": candidate, "identity_reservations.py": adapted,
+            "script_host.py": worker}
 
 
 def dispatch(jobs, host, ssh, action, ids, parameters, log):

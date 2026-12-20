@@ -10,6 +10,7 @@ import argparse
 import contextlib
 import hashlib
 import importlib
+import importlib.util
 import io
 import json
 import os
@@ -79,10 +80,12 @@ def git(root, *args):
 def source_fence(root):
     require(root.resolve(strict=True) == root, 'source_symlink')
     require(git(root, 'rev-parse', 'HEAD').decode().strip() == COMMIT, 'source_commit')
-    require(not git(root, 'diff', '--cached', '--name-only', 'HEAD'), 'source_index')
-    status = git(root, 'status', '--porcelain=v1', '-z', '--untracked-files=all')
-    require(status in (b'', b' M ' + GENERATED.encode() + b'\0'), 'source_changed')
-    return status
+    path = Path(__file__).absolute().with_name('upstream-compatibility.py')
+    regular(path)
+    spec = importlib.util.spec_from_file_location('upstream_build_compatibility', path)
+    helper = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(helper)
+    return helper.verify_source(root, generated_output=GENERATED)
 
 
 def load_upstream(root):
@@ -113,7 +116,7 @@ def validate(builder, names):
 
 
 def generated_fence(root, status, records):
-    if status:
+    if status['generated_changed']:
         matches = [o for r in records.values() for o in r.outputs if o.path == GENERATED]
         require(len(matches) == 1, 'generated_output_unowned')
         output = matches[0]
@@ -182,6 +185,8 @@ def create(upstream, archive):
                     'targets': sorted(module.ALL_TARGETS), 'files': [
                         {'path': name, 'size': len(data), 'sha256': digest(data), 'mode': '0600'}
                         for name, data in sorted(payload.items())]}
+        if initial['state'] == 'compat':
+            manifest['regeneration_compatibility'] = initial['compatibility_sha256']
         require(validate(builder, module.ALL_TARGETS) == records
                 and source_fence(root) == initial, 'build_changed')
         write_tar(archive, manifest, payload)
@@ -212,10 +217,15 @@ def unpack(archive, expected_sha, stage):
             if not seen:
                 require(name == 'manifest.json', 'manifest_first')
                 manifest = json.loads(content)
-                require(content == canonical(manifest) and set(manifest) ==
-                        {'schema', 'commit', 'architecture', 'targets', 'files'}
+                required = {'schema', 'commit', 'architecture', 'targets', 'files'}
+                require(content == canonical(manifest) and set(manifest) in
+                        (required, required | {'regeneration_compatibility'})
                         and manifest['schema'] == SCHEMA and manifest['commit'] == COMMIT
                         and manifest['architecture'] == 'arm64', 'manifest_invalid')
+                if 'regeneration_compatibility' in manifest:
+                    require(isinstance(manifest['regeneration_compatibility'], str)
+                            and SHA.fullmatch(manifest['regeneration_compatibility']) is not None,
+                            'manifest_compatibility')
                 for row in manifest['files']:
                     require(isinstance(row, dict) and set(row) == {'path', 'size', 'sha256', 'mode'}
                             and isinstance(row['path'], str) and row['path'] not in expected
@@ -246,6 +256,8 @@ def consume(upstream, archive, expected_sha, *, install=False):
     with tempfile.TemporaryDirectory(prefix='upstream-build-') as temporary:
         stage = Path(temporary)
         manifest = unpack(Path(archive), expected_sha, stage)
+        require(manifest.get('regeneration_compatibility') == initial['compatibility_sha256'],
+                'source_compatibility_mismatch')
         require(manifest['targets'] == sorted(module.ALL_TARGETS), 'archive_targets')
         reader = builder_for(root, module)
         # Select isolated cache file roots only. All upstream catalog, source/

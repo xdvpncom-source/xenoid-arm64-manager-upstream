@@ -112,14 +112,20 @@ class UpstreamProvisioning(unittest.TestCase):
              contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(runner.build_artifacts(2, 7200), 1)
 
-    def test_installer_has_no_legacy_patch_or_data_replacement_path(self):
+    def test_installer_applies_only_pinned_compatibility_before_build(self):
         text = (ROOT/'install.sh').read_text()
-        for forbidden in ('nativebundle/', 'patches/', 'install-qa-addon',
+        for forbidden in ('nativebundle/', 'install-qa-addon',
                           'upgrade-proxy-control', 'docker rm', 'docker volume rm',
                           'device regenerate', 'update-grub', 'passwd '):
             self.assertNotIn(forbidden, text)
         self.assertIn('run setup --runtime-only', text)
         self.assertIn('pull --platform linux/arm64 "$base_image"', text)
+        for name in ('scripts/upstream-compatibility.py', 'patches/regeneration-compat.json',
+                     'patches/regeneration-compat.patch'):
+            self.assertIn(name, text)
+        apply = 'python3 -IB "$prefix/upstream-compatibility.py" apply --upstream "$upstream"'
+        self.assertIn(apply, text)
+        self.assertLess(text.index(apply), text.index('"${runner[@]}" run setup --runtime-only'))
         self.assertLess(text.index('"${runner[@]}" build'),
                         text.index('"$launcher" create "$selector" --if-missing'))
 

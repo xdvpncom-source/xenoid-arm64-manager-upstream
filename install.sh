@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Provision an official, unmodified Xenoid checkout on a fresh ARM64 Ubuntu host.
+# Provision pinned Xenoid with the manager's verified compatibility additions.
 set -euo pipefail
 umask 022
 readonly prefix=/opt/xenoid-fleet
@@ -55,7 +55,7 @@ done
 [[ -r /sys/kernel/btf/vmlinux ]] || fail 'The running kernel must expose vmlinux BTF.'
 [[ -f ${BASH_SOURCE[0]} ]] || fail 'Run install.sh from a clone or unpacked release.'
 source_tree=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-for file in xenoid-fleet install-toolchain.sh scripts/repair-merged-lib64.py scripts/upstream-run.py scripts/package-upstream-build.py control/upstream_lifecycle.py; do
+for file in xenoid-fleet install-toolchain.sh scripts/repair-merged-lib64.py scripts/upstream-run.py scripts/package-upstream-build.py scripts/upstream-compatibility.py patches/regeneration-compat.json patches/regeneration-compat.patch control/upstream_lifecycle.py; do
     [[ -f $source_tree/$file && ! -L $source_tree/$file ]] || fail "Missing release file: $file"
 done
 [[ ! -L $prefix ]] || fail 'The install prefix must be a real directory.'
@@ -139,6 +139,10 @@ else
     git -C "$stage/upstream" checkout -q --detach FETCH_HEAD
     mv "$stage/upstream" "$upstream"
 fi
+install -o root -g root -m 0755 "$source_tree/scripts/upstream-compatibility.py" "$prefix/upstream-compatibility.py"
+install -o root -g root -m 0644 "$source_tree/patches/regeneration-compat.json" "$prefix/regeneration-compat.json"
+install -o root -g root -m 0644 "$source_tree/patches/regeneration-compat.patch" "$prefix/regeneration-compat.patch"
+python3 -IB "$prefix/upstream-compatibility.py" apply --upstream "$upstream"
 XENOID_ACCEPT_ANDROID_SDK_LICENSES=$accept_licenses bash "$source_tree/install-toolchain.sh" "$prefix/toolchain"
 install -o root -g root -m 0755 "$source_tree/scripts/upstream-run.py" "$prefix/upstream-run.py"
 install -o root -g root -m 0755 "$source_tree/scripts/package-upstream-build.py" "$prefix/package-upstream-build.py"

@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import stat
 import tarfile
 import tempfile
@@ -14,11 +15,15 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 HOST = ('install.sh', 'install-toolchain.sh', 'scripts/repair-merged-lib64.py',
         'scripts/upstream-run.py', 'scripts/package-upstream-build.py',
+        'scripts/upstream-compatibility.py', 'patches/regeneration-compat.json',
+        'patches/regeneration-compat.patch',
         'control/upstream_lifecycle.py', 'xenoid-fleet')
 RELEASE = HOST + ('install-controller.sh', 'control/install_upstream_panel.py',
-                  'control/upstream_panel.py', 'control/upstream_worker.py', 'README.md', 'LICENSE')
+                  'control/upstream_panel.py', 'control/upstream_worker.py',
+                  'control/upstream_regeneration.py', 'README.md', 'LICENSE')
 ORIGINAL = ('jobs.py', 'preview_remote.py', 'device_scripts.py')
-ADDED = ('upstream_panel.py', 'official-host.tar.gz', 'upstream_worker.py')
+ADDED = ('upstream_panel.py', 'official-host.tar.gz', 'upstream_worker.py', 'upstream_regeneration.py')
+PREVIOUS_ADDED = ('upstream_panel.py', 'official-host.tar.gz', 'upstream_worker.py')
 PREPARE = '        result = ssh.root(["python3", "-c", INSTALL], stdin=json.dumps(files).encode(), timeout=35, capture=4096)'
 BACKUP = '.xenoid-upstream-v1'
 GRAPHICS_SHA256 = "311aef17df2d13d20d8a1edb5155b3f1caa6565d7206e6fb0c288cf56d8eaefb"
@@ -96,6 +101,7 @@ def build(originals, converter):
                    '        import upstream_panel\n        files = upstream_panel.automation_files(ssh, files)\n' + PREPARE)
     files = {'jobs.py': jobs.encode(), 'preview_remote.py': preview.encode(), 'device_scripts.py': scripts.encode(),
              'upstream_worker.py': read(ROOT/'control/upstream_worker.py'),
+             'upstream_regeneration.py': read(ROOT/'control/upstream_regeneration.py'),
              'upstream_panel.py': read(ROOT/'control/upstream_panel.py'),
              'official-host.tar.gz': archive()}
     for name in files:
@@ -123,6 +129,47 @@ def replace(path, data, reference):
         Path(temp).unlink(missing_ok=True)
 
 
+def copy_state(source, target):
+    result = shutil.copy2(source, target, follow_symlinks=False)
+    if os.geteuid() == 0:
+        info = Path(source).lstat()
+        os.chown(result, info.st_uid, info.st_gid, follow_symlinks=False)
+    return result
+
+
+def upgrade(root, backup, manifest, files):
+    """Keep the verified installed revision recoverable until publication."""
+    previous = manifest['after']
+    with tempfile.TemporaryDirectory(prefix='.controller-upgrade-', dir=root) as temporary:
+        stage = Path(temporary)
+        installed = stage/'installed'
+        installed.mkdir()
+        for key in previous:
+            copy_state(root/key, installed/key)
+        saved_backup = stage/'backup'
+        shutil.copytree(backup, saved_backup, symlinks=True, copy_function=copy_state)
+        need(digests({key: read(installed/key) for key in previous}) == previous,
+             'Controller changed during upgrade preparation')
+        need(all(read(root/key) == read(installed/key) for key in previous)
+             and all(read(backup/key) == read(saved_backup/key) for key in (*ORIGINAL, 'manifest.json')),
+             'Controller changed during upgrade preparation')
+        try:
+            for key in (*ADDED, 'preview_remote.py', 'device_scripts.py', 'jobs.py'):
+                reference = root/(key if key in previous else 'jobs.py')
+                replace(root/key, files[key], reference.stat())
+            updated = {**manifest, 'after': digests(files)}
+            replace(backup/'manifest.json', json.dumps(updated).encode(), (backup/'manifest.json').stat())
+        except BaseException:
+            # Rename already-staged bytes rather than allocating another copy
+            # while recovering from a failed replacement or exhausted storage.
+            for key in previous:
+                os.replace(installed/key, root/key)
+            for key in set(files) - set(previous):
+                (root/key).unlink(missing_ok=True)
+            os.replace(saved_backup/'manifest.json', backup/'manifest.json')
+            raise
+
+
 def apply(root, *, check=False, rollback=False):
     root = root.resolve(strict=True)
     backup = root/BACKUP
@@ -134,10 +181,12 @@ def apply(root, *, check=False, rollback=False):
         manifest = json.loads(read(backup/'manifest.json'))
         need(digests(old) == manifest['before'], 'Backup content changed')
         after = manifest['after']
-        need(set(after) == set(ORIGINAL + ADDED), 'Invalid backup manifest')
-        for key in ORIGINAL + ADDED:
+        allowed = (set(ORIGINAL + PREVIOUS_ADDED), set(ORIGINAL + ADDED))
+        need(set(after) in allowed, 'Invalid backup manifest')
+        managed_added = tuple(key for key in after if key not in ORIGINAL)
+        for key in after:
             path = root/key
-            if key in ADDED and not path.exists() and not path.is_symlink():
+            if key in managed_added and not path.exists() and not path.is_symlink():
                 need(rollback, 'Partial installation. Run --rollback first')
                 continue
             digest = hashlib.sha256(read(path)).hexdigest()
@@ -147,12 +196,14 @@ def apply(root, *, check=False, rollback=False):
             if not check:
                 for key in ORIGINAL:
                     replace(root/key, old[key], (root/key).stat())
-                for key in ADDED:
+                for key in managed_added:
                     (root/key).unlink(missing_ok=True)
                 for key in (*ORIGINAL, 'manifest.json'):
                     (backup/key).unlink()
                 backup.rmdir()
             return 'Restored controller files'
+        for key in set(ADDED) - set(managed_added):
+            need(not os.path.lexists(root/key), 'An unmanaged file already exists at ' + key)
     else:
         need(not rollback, 'No controller backup exists')
         for key in ADDED:
@@ -161,8 +212,12 @@ def apply(root, *, check=False, rollback=False):
          'Unsupported graphics helper. Check the Fleet controller version before installing')
     files = build(old, converter)
     if installed:
-        need(digests(files) == after, 'Roll back the previous installer version before upgrading')
-        return 'Verified existing bridge'
+        if digests(files) == after:
+            return 'Verified existing bridge'
+        if check:
+            return 'Controller bridge upgrade validated'
+        upgrade(root, backup, manifest, files)
+        return 'Upgraded the controller bridge'
     if check:
         return 'Controller and host package validated'
     with tempfile.TemporaryDirectory(dir=root) as tmp:

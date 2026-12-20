@@ -2,6 +2,7 @@
 """Run the pinned official Xenoid with one clean, reproducible root toolchain."""
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -25,12 +26,15 @@ TOOL_KEYS = ('HOME', 'PATH', 'TMPDIR', 'JAVA_HOME', 'CARGO_HOME', 'RUSTUP_HOME',
              'XENOID_NDK_VERSION', 'ANDROID_API', 'ANDROID_BUILD_TOOLS', 'XENOID_ANDROID_API')
 
 
-def official_descriptor():
-    return {'schema': 'dev.xenoid.fleet.official-upstream/v1',
+def official_descriptor(source=None):
+    value = {'schema': 'dev.xenoid.fleet.official-upstream/v1',
             'source_commit': COMMIT, 'source_repository': REPOSITORY,
             'archetype': 'pixel-6-pro-a15', 'gpu_mode': 'guest',
             'display_refresh_hz': 60, 'cpus': 2, 'memory_mb': 2048,
             'base_image': BASE_IMAGE}
+    if source and source.get('state') == 'compat':
+        value['regen_compatibility'] = source['compatibility_sha256']
+    return value
 
 
 def need(condition, reason):
@@ -74,12 +78,16 @@ def source_guard():
     need(_git('rev-parse', 'HEAD').decode().strip() == COMMIT, 'official_source_commit_changed')
     need(_git('remote', 'get-url', 'origin').decode().strip() == REPOSITORY,
          'official_source_repository_changed')
-    need(not _git('diff', '--cached', '--name-only', '-z', 'HEAD'), 'official_source_index_changed')
-    status = _git('status', '--porcelain=v1', '-z', '--untracked-files=all',
-                  '--ignore-submodules=none')
-    need(status in (b'', b' M ' + OUTPUT.encode() + b'\0'), 'official_source_changed')
-    if not status:
-        return
+    path = Path(__file__).absolute().with_name('upstream-compatibility.py')
+    info = path.lstat()
+    need(path.resolve() == path and stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid()
+         and not info.st_mode & 0o022, 'official_compatibility_helper_unsafe')
+    spec = importlib.util.spec_from_file_location('upstream_compatibility', path)
+    helper = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(helper)
+    source = helper.verify_source(PROJECT, generated_output=OUTPUT)
+    if not source['generated_changed']:
+        return source
     # This one tracked binary is an official declared output, never a source input.
     sys.path.insert(0, str(PROJECT/'src'))
     from xenoid.artifacts import ArtifactBuilder
@@ -110,8 +118,9 @@ def source_guard():
                  for k in fields), 'official_generated_output_changed')
     need(builder._load_record('proxySandbox', validate_objects=True) == record,
          'official_generated_record_changed')
-    need(_git('status', '--porcelain=v1', '-z', '--untracked-files=all',
-              '--ignore-submodules=none') == status, 'official_source_changed')
+    need(helper.verify_source(PROJECT, generated_output=OUTPUT) == source,
+         'official_source_changed')
+    return source
 
 
 def build_artifacts(cpu_slots=2, deadline_seconds=7200):
@@ -159,12 +168,12 @@ def main(argv=None):
     if dict(os.environ) != env:
         os.execve(sys.executable, [sys.executable, '-IB', str(Path(__file__).resolve()), *args], env)
     os.umask(0o022)
-    source_guard()
+    source = source_guard()
     need(args, 'expected_upstream_runner_command')
     command, rest = args[0], args[1:]
     if command == 'profile':
         need(not rest, 'profile_takes_no_arguments')
-        print(json.dumps(official_descriptor(), sort_keys=True), flush=True)
+        print(json.dumps(official_descriptor(source), sort_keys=True), flush=True)
         return 0
     if command == 'environment':
         need(not rest, 'environment_takes_no_arguments')

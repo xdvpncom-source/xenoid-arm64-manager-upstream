@@ -122,6 +122,24 @@ class Installer(unittest.TestCase):
     def snapshot(self):
         return {p.name:p.read_bytes() for p in self.root.iterdir() if p.is_file()}
 
+    def installed_state(self):
+        return {str(p.relative_to(self.root)): (p.read_bytes(), p.stat().st_mode & 0o777)
+                for p in self.root.rglob('*') if p.is_file()}
+
+    def previous_bridge(self):
+        bridge.apply(self.root)
+        manifest_path = self.root/bridge.BACKUP/'manifest.json'
+        manifest = json.loads(manifest_path.read_text())
+        (self.root/'upstream_regeneration.py').unlink()
+        del manifest['after']['upstream_regeneration.py']
+        previous = b'# Previous verified controller adapter\n'
+        (self.root/'upstream_panel.py').write_bytes(previous)
+        (self.root/'upstream_panel.py').chmod(0o640)
+        manifest['after']['upstream_panel.py'] = bridge.digests({'adapter': previous})['adapter']
+        manifest_path.write_text(json.dumps(manifest))
+        manifest_path.chmod(0o600)
+        return manifest
+
     def test_dry_run_apply_and_rollback(self):
         old = self.snapshot()
         bridge.apply(self.root, check=True)
@@ -130,6 +148,8 @@ class Installer(unittest.TestCase):
         after = self.snapshot()
         self.assertIn(b"official_runtime=official_runtime", after["jobs.py"])
         self.assertIn(b"upstream_panel.automation_files", after["device_scripts.py"])
+        self.assertEqual(after["upstream_regeneration.py"],
+                         (ROOT/"control/upstream_regeneration.py").read_bytes())
         self.assertEqual(old["qa_graphics.py"], after["qa_graphics.py"])
         self.assertIn(b"max_edge=320", after["preview_remote.py"])
         bridge.apply(self.root)
@@ -143,6 +163,87 @@ class Installer(unittest.TestCase):
             bridge.apply(self.root)
         self.assertFalse((self.root/bridge.BACKUP).exists())
 
+    def test_previous_bridge_upgrade_check_apply_and_rollback(self):
+        original = self.snapshot()
+        manifest = self.previous_bridge()
+        old = self.installed_state()
+        self.assertEqual(bridge.apply(self.root, check=True), 'Controller bridge upgrade validated')
+        self.assertEqual(old, self.installed_state())
+        self.assertEqual(bridge.apply(self.root), 'Upgraded the controller bridge')
+        updated = self.installed_state()
+        current = json.loads((self.root/bridge.BACKUP/'manifest.json').read_text())
+        self.assertEqual(current['before'], manifest['before'])
+        self.assertEqual(set(current['after']), set(bridge.ORIGINAL + bridge.ADDED))
+        self.assertEqual((self.root/'upstream_regeneration.py').read_bytes(),
+                         (ROOT/'control/upstream_regeneration.py').read_bytes())
+        self.assertEqual((self.root/'upstream_panel.py').stat().st_mode & 0o777, 0o640)
+        self.assertEqual(bridge.apply(self.root), 'Verified existing bridge')
+        self.assertEqual(updated, self.installed_state())
+        bridge.apply(self.root, rollback=True)
+        self.assertEqual(original, self.snapshot())
+
+    def test_previous_bridge_rolls_back_using_its_actual_managed_set(self):
+        original = self.snapshot()
+        self.previous_bridge()
+        bridge.apply(self.root, rollback=True)
+        self.assertEqual(original, self.snapshot())
+        self.assertFalse((self.root/bridge.BACKUP).exists())
+
+    def test_failed_upgrade_restores_installed_bytes_manifest_and_modes(self):
+        self.previous_bridge()
+        old = self.installed_state()
+        original_replace = bridge.apply.__globals__['replace']
+        replaced = []
+
+        def fail_preview(path, data, reference):
+            if path.parent.resolve() == self.root.resolve():
+                replaced.append(path.name)
+                if path.name == 'preview_remote.py':
+                    raise OSError('simulated replacement failure')
+            return original_replace(path, data, reference)
+
+        with patch.dict(bridge.apply.__globals__, {'replace': fail_preview}):
+            with self.assertRaisesRegex(OSError, 'simulated replacement failure'):
+                bridge.apply(self.root)
+        self.assertIn('upstream_regeneration.py', replaced)
+        self.assertEqual(old, self.installed_state())
+        self.assertFalse((self.root/'upstream_regeneration.py').exists())
+        self.assertFalse(any(self.root.glob('.controller-upgrade-*')))
+        self.assertEqual(bridge.apply(self.root), 'Upgraded the controller bridge')
+
+    def test_current_managed_set_can_upgrade_content_with_original_provenance(self):
+        bridge.apply(self.root)
+        manifest_path = self.root/bridge.BACKUP/'manifest.json'
+        manifest = json.loads(manifest_path.read_text())
+        previous = b'# Prior loader\n'
+        (self.root/'upstream_regeneration.py').write_bytes(previous)
+        manifest['after']['upstream_regeneration.py'] = bridge.digests({'loader': previous})['loader']
+        manifest_path.write_text(json.dumps(manifest))
+        self.assertEqual(bridge.apply(self.root), 'Upgraded the controller bridge')
+        current = json.loads(manifest_path.read_text())
+        self.assertEqual(current['before'], manifest['before'])
+        self.assertEqual((self.root/'upstream_regeneration.py').read_bytes(),
+                         (ROOT/'control/upstream_regeneration.py').read_bytes())
+
+    def test_upgrade_rejects_unknown_file_set_and_new_helper_collision(self):
+        manifest = self.previous_bridge()
+        manifest_path = self.root/bridge.BACKUP/'manifest.json'
+        manifest['after']['unexpected.py'] = 'f' * 64
+        manifest_path.write_text(json.dumps(manifest))
+        old = self.installed_state()
+        with self.assertRaisesRegex(ValueError, 'Invalid backup manifest'):
+            bridge.apply(self.root)
+        self.assertEqual(old, self.installed_state())
+        del manifest['after']['unexpected.py']
+        manifest_path.write_text(json.dumps(manifest))
+        (self.root/'upstream_regeneration.py').write_text('# Independently managed helper\n')
+        old = self.installed_state()
+        with self.assertRaisesRegex(ValueError, 'unmanaged file'):
+            bridge.apply(self.root, check=True)
+        with self.assertRaisesRegex(ValueError, 'unmanaged file'):
+            bridge.apply(self.root)
+        self.assertEqual(old, self.installed_state())
+
     def test_rollback_protects_later_edits(self):
         bridge.apply(self.root)
         (self.root/"jobs.py").write_text("# later update\n")
@@ -151,6 +252,7 @@ class Installer(unittest.TestCase):
         self.assertEqual((self.root/"jobs.py").read_text(), "# later update\n")
 
     def test_clean_host_package(self):
+        self.assertIn("control/upstream_regeneration.py", bridge.RELEASE)
         data = bridge.archive()
         self.assertEqual(data, bridge.archive())
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
