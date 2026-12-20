@@ -4,7 +4,7 @@
 
 ## شروع با پنل فعلی
 
-بستهٔ `xenoid-manager-v1.0.0.tar.gz` را از [صفحهٔ انتشار](https://github.com/xdvpncom-source/xenoid-arm64-manager-upstream/releases/tag/v1.0.0) بگیرید. محتوای فایل را در یک پوشهٔ خالی استخراج کنید. از داخل همان پوشه یا ریشهٔ یک clone کامل اجرا کنید. فایل install.sh به فایل‌های کنار خود احتیاج دارد.
+بستهٔ `xenoid-manager-v1.0.1.tar.gz` را از [صفحهٔ انتشار](https://github.com/xdvpncom-source/xenoid-arm64-manager-upstream/releases/tag/v1.0.1) بگیرید. محتوای فایل را در یک پوشهٔ خالی استخراج کنید. از داخل همان پوشه یا ریشهٔ یک clone کامل اجرا کنید. فایل install.sh به فایل‌های کنار خود احتیاج دارد.
 
 روی ماشین کنترل، از نسخهٔ فعلی پنل پشتیبان بگیرید و ابتدا سازگاری را بسنجید. برای نصب یا بازگردانی، کارهای فعال پنل را تمام کنید.
 
@@ -14,7 +14,7 @@ sudo -H bash install.sh --controller
 sudo systemctl restart xenoid-fleet-panel.service
 ```
 
-این افزونه به یک نصب موجود از Fleet Panel با jobs.py، preview_remote.py و preview_capture.py سازگار نیاز دارد. مسیر پیش‌فرض `/opt/xenoid-fleet-panel/current` است. در صورت تفاوت از `--controller-root /absolute/path` استفاده کنید. در صورت ناسازگاری ساختار فایل‌ها، نصب متوقف می‌شود. برای بازگرداندن تغییرات پنل این دو دستور را اجرا کنید.
+این افزونه به یک نصب موجود از Fleet Panel با فایل‌های سازگار jobs.py، device_scripts.py، qa_graphics.py، preview_remote.py و preview_capture.py نیاز دارد. مسیر پیش‌فرض `/opt/xenoid-fleet-panel/current` است. در صورت تفاوت از `--controller-root /absolute/path` استفاده کنید. در صورت ناسازگاری ساختار فایل‌ها، نصب متوقف می‌شود. برای بازگرداندن تغییرات پنل این دو دستور را اجرا کنید.
 
 ```bash
 sudo -H bash install.sh --controller --rollback
@@ -31,6 +31,22 @@ sudo systemctl restart xenoid-fleet-panel.service
 | تصویر و کنترل ورودی | CLI رسمی و پیش‌نمایش پنل. گرفتن تصویر کامل با فرمان جداگانه امکان‌پذیر است. |
 | پروکسی | دستورات بومی Xenoid شامل status، set با فایل، on و off |
 | افزونه‌های اختصاصی هستهٔ قدیمی | تنظیمات گرافیک قبلی، سیاست قرعه و پروفایل، Chrome سفارشی و اجرای کارهای وابسته به آن افزونه‌ها روی هستهٔ رسمی پشتیبانی نمی‌شوند. |
+
+## اتوماسیون پنل
+
+همان صفحهٔ اسکریپت‌ها، نسخه‌ها، شناسهٔ اجرا، زمان‌بندی، زمان انتظار، لاگ‌ها و دکمه‌های شروع و توقف استفاده می‌شوند. فایل‌های script_host.py و script_runtime.py را پنل فعلی بدون تغییر می‌فرستد. فقط برای میزبان‌های علامت‌گذاری‌شدهٔ رسمی، قبل از هر دور به جای فراخوانی فرمان گرافیکی قدیمی، وضعیت واقعی Xenoid و تطابق شناسهٔ کانتینر بررسی می‌شود. در صورت تغییر میزبان یا وجود تراکنش ناتمام، اسکریپت وارد دور بعدی نمی‌شود.
+
+روی نمونهٔ مجزای Android 15، اجراکنندهٔ اصلی داخل محیط محدود systemd در سه دور پیاپی با این آزمون فقط‌خواندنی وضعیت راه‌اندازی و API 35 را از دستگاه خواند. مسیر نصب و نام نمونه در این آزمون به مسیر آزمایشی نگاشت شدند. اسکریپت‌های متکی به دستورهای اختصاصی هستهٔ قدیمی به آزمون سازگاری جداگانه نیاز دارند. نسخه‌های اسکریپت‌ها و اطلاعات اختصاصی پنل در دیتابیس خود پنل باقی می‌مانند.
+
+```python
+from xenoid_device import Device
+
+device = Device()
+print(device.shell(["getprop", "sys.boot_completed"], timeout=10))
+print(device.shell(["getprop", "ro.build.version.sdk"], timeout=10))
+```
+
+برای ارتقا از نسخهٔ 1.0.0، اگر افزونه را قبلاً نصب کرده‌اید، ابتدا با همان بستهٔ قبلی روی کنترلر `sudo -H bash install.sh --controller --rollback` را اجرا کنید. سپس بستهٔ جدید را بررسی و نصب کنید و سرویس پنل را دوباره راه‌اندازی کنید. نسخهٔ هسته و خروجی بیلد تغییر نکرده‌اند.
 
 ## پیش‌نیازهای میزبان
 
@@ -86,5 +102,5 @@ sudo -H bash install.sh --install-only --accept-android-licenses \
 python3 -B -m unittest discover -s tests
 python3 -B tests/verify_release.py
 python3 -B tests/verify_release.py --legacy
-bash install-controller.sh --release-archive /tmp/xenoid-manager-v1.0.0.tar.gz
+bash install-controller.sh --release-archive /tmp/xenoid-manager-v1.0.1.tar.gz
 ```

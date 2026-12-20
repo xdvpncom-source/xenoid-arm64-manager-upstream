@@ -23,7 +23,7 @@ def verify_current():
     required = ('install.sh', 'install-controller.sh', 'install-toolchain.sh',
                 'xenoid-fleet', 'scripts/upstream-run.py', 'scripts/package-upstream-build.py',
                 'control/upstream_lifecycle.py', 'control/install_upstream_panel.py',
-                'control/upstream_panel.py')
+                'control/upstream_panel.py', 'control/upstream_worker.py')
     for name in required:
         path = ROOT/name
         require(path.is_file() and not path.is_symlink(), 'Missing current release file: '+name)

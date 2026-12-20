@@ -114,6 +114,8 @@ class Installer(unittest.TestCase):
                 '        self._transfer_apk(ssh, host["id"], {device_id: current[device_id] for device_id in eligible}, parameters, log)\n' +
                 bridge.TRANSFER + "        if True:\n" + bridge.OLD)
         (self.root/"jobs.py").write_text(jobs)
+        (self.root/"qa_graphics.py").write_bytes((ROOT/"qa/qa_graphics.py").read_bytes())
+        (self.root/"device_scripts.py").write_text("class Scripts:\n    def _prepare(self, ssh):\n"+bridge.PREPARE+"\n")
         (self.root/"preview_remote.py").write_text("def main():\n" + bridge.WORKERS + "\n        pass\n")
         (self.root/"preview_capture.py").write_text(bridge.EDGE + "\n    pass\n")
 
@@ -127,6 +129,8 @@ class Installer(unittest.TestCase):
         bridge.apply(self.root)
         after = self.snapshot()
         self.assertIn(b"official_runtime=official_runtime", after["jobs.py"])
+        self.assertIn(b"upstream_panel.automation_files", after["device_scripts.py"])
+        self.assertEqual(old["qa_graphics.py"], after["qa_graphics.py"])
         self.assertIn(b"max_edge=320", after["preview_remote.py"])
         bridge.apply(self.root)
         self.assertEqual(after, self.snapshot())

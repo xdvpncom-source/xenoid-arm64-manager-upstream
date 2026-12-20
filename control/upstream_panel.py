@@ -6,6 +6,7 @@ from pathlib import Path
 from remote import RemoteError
 
 LAUNCHER = "/usr/local/bin/xenoid-fleet"
+GRAPHICS_SHA256 = "311aef17df2d13d20d8a1edb5155b3f1caa6565d7206e6fb0c288cf56d8eaefb"
 MARKER = "/opt/xenoid-fleet/official-upstream.json"
 PIN = "0a76ed95c3555cce945873b9591fba7e3ea2eb36"
 SCHEMA = "dev.xenoid.fleet.official-upstream/v1"
@@ -50,6 +51,21 @@ def capacity(ssh, count):
     if type(count) is not int or not 0 <= count <= 100:
         raise RemoteError("Invalid device count")
     return count
+
+
+def automation_files(ssh, files):
+    """Keep the controller's original script host, SDK, scheduler and payload."""
+    if not official(ssh):
+        return files
+    source = files["qa_graphics.py"]
+    if hashlib.sha256(source.encode()).hexdigest() != GRAPHICS_SHA256:
+        raise RemoteError("Unsupported panel graphics helper. Check the controller version.")
+    start = source.index("def worker_boundary(")
+    end = source.index("def main(", start)
+    boundary = Path(__file__).with_name("upstream_worker.py").read_text(encoding="utf-8")
+    candidate = source[:start] + boundary + "\n\n" + source[end:]
+    compile(candidate, "qa_graphics.py", "exec")
+    return {**files, "qa_graphics.py": candidate}
 
 
 def dispatch(jobs, host, ssh, action, ids, parameters, log):

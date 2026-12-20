@@ -16,10 +16,12 @@ HOST = ('install.sh', 'install-toolchain.sh', 'scripts/repair-merged-lib64.py',
         'scripts/upstream-run.py', 'scripts/package-upstream-build.py',
         'control/upstream_lifecycle.py', 'xenoid-fleet')
 RELEASE = HOST + ('install-controller.sh', 'control/install_upstream_panel.py',
-                  'control/upstream_panel.py', 'README.md', 'LICENSE')
-ORIGINAL = ('jobs.py', 'preview_remote.py')
-ADDED = ('upstream_panel.py', 'official-host.tar.gz')
+                  'control/upstream_panel.py', 'control/upstream_worker.py', 'README.md', 'LICENSE')
+ORIGINAL = ('jobs.py', 'preview_remote.py', 'device_scripts.py')
+ADDED = ('upstream_panel.py', 'official-host.tar.gz', 'upstream_worker.py')
+PREPARE = '        result = ssh.root(["python3", "-c", INSTALL], stdin=json.dumps(files).encode(), timeout=35, capture=4096)'
 BACKUP = '.xenoid-upstream-v1'
+GRAPHICS_SHA256 = "311aef17df2d13d20d8a1edb5155b3f1caa6565d7206e6fb0c288cf56d8eaefb"
 OPERATE = '    def _operate(self, host, ssh, action, ids, parameters, log):\n'
 ROUTE = '''        import upstream_panel
         if upstream_panel.dispatch(self, host, ssh, action, ids, parameters, log):
@@ -90,7 +92,10 @@ def build(originals, converter):
     jobs = once(jobs, TRANSFER, TRANSFER.replace('log):', 'log, *, official_runtime=False):'))
     jobs = once(jobs, OLD, NEW)
     preview = once(originals['preview_remote.py'].decode(), WORKERS, ECO)
-    files = {'jobs.py': jobs.encode(), 'preview_remote.py': preview.encode(),
+    scripts = once(originals['device_scripts.py'].decode(), PREPARE,
+                   '        import upstream_panel\n        files = upstream_panel.automation_files(ssh, files)\n' + PREPARE)
+    files = {'jobs.py': jobs.encode(), 'preview_remote.py': preview.encode(), 'device_scripts.py': scripts.encode(),
+             'upstream_worker.py': read(ROOT/'control/upstream_worker.py'),
              'upstream_panel.py': read(ROOT/'control/upstream_panel.py'),
              'official-host.tar.gz': archive()}
     for name in files:
@@ -152,6 +157,8 @@ def apply(root, *, check=False, rollback=False):
         need(not rollback, 'No controller backup exists')
         for key in ADDED:
             need(not os.path.lexists(root/key), 'An unmanaged file already exists at ' + key)
+    need(hashlib.sha256(read(root/'qa_graphics.py')).hexdigest() == GRAPHICS_SHA256,
+         'Unsupported graphics helper. Check the Fleet controller version before installing')
     files = build(old, converter)
     if installed:
         need(digests(files) == after, 'Roll back the previous installer version before upgrading')
@@ -167,7 +174,7 @@ def apply(root, *, check=False, rollback=False):
         need(all(read(root/key) == old[key] for key in ORIGINAL), 'Controller was updated concurrently')
         stage.rename(backup)
     try:
-        for key in (*ADDED, 'preview_remote.py', 'jobs.py'):
+        for key in (*ADDED, 'preview_remote.py', 'device_scripts.py', 'jobs.py'):
             ref = root/(key if key in ORIGINAL else 'jobs.py')
             replace(root/key, files[key], ref.stat())
     except BaseException:
