@@ -41,3 +41,24 @@ jobs:
         run: python tests/verify_release.py
       - name: Verify historical release pins at 4d6e804
         run: python tests/verify_release.py --legacy
+  graphics-dispatch:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/checkout@v4
+        with:
+          repository: Umiade/xenoid
+          ref: 0a76ed95c3555cce945873b9591fba7e3ea2eb36
+          path: native-core
+          persist-credentials: false
+      - name: Apply exact native compatibility patch
+        run: python scripts/upstream-compatibility.py apply --upstream "$GITHUB_WORKSPACE/native-core"
+      - name: Verify GLES dispatch before and after context creation
+        run: python tests/native/graphics-dispatch/run.py --root "$GITHUB_WORKSPACE/native-core"
+      - name: Verify preboot guard image payload checks
+        run: python tests/native/host-vm-payload/run.py "$GITHUB_WORKSPACE/native-core"
+      - name: Verify bounded filesystem readiness and runtime fencing
+        run: python tests/native/statfs-readiness/run.py "$GITHUB_WORKSPACE/native-core"

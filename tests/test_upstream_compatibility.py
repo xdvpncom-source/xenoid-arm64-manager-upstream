@@ -74,6 +74,71 @@ class CompatibilityGuard(unittest.TestCase):
     def check(self):
         return self.guard.verify_source(self.root, generated_output=self.guard.GENERATED)
 
+    def previous_release_fixture(self, *, interim=False, preboot=False):
+        """Use small real Git files for the exact predecessor extension path."""
+        self.additions = {'build.txt': (b'stock build\n', b'compatible build\n'),
+                          'gpu.txt': (b'stock renderer\n', b'compatible renderer\n'),
+                          'image.txt': (b'stock image parser\n', b'compatible image parser\n'),
+                          'protection.txt': (b'stock readiness\n', b'compatible readiness\n')}
+        active = ({'build.txt', 'gpu.txt', 'image.txt'} if preboot else
+                  {'build.txt', 'gpu.txt'} if interim else set())
+        for name, (before, _after) in self.additions.items():
+            (self.root / name).write_bytes(before)
+        self.git('add', *self.additions)
+        self.git('commit', '-qm', 'stock resource fixture')
+        self.guard.BASE_COMMIT = self.git('rev-parse', 'HEAD').decode().strip()
+        self.manifest['base_commit'] = self.guard.BASE_COMMIT
+        self.write_manifest()
+        previous_raw = self.manifest_path.read_bytes()
+        previous_patch = self.patch_path.read_bytes()
+        self.guard.apply(self.root)
+        self.previous_bytes = {row['path']: (self.root / row['path']).read_bytes()
+                               for row in self.manifest['files']}
+        for name, (_before, after) in self.additions.items():
+            (self.root / name).write_bytes(after)
+        interim_patch = previous_patch + self.git('diff', '--binary', 'HEAD', '--', 'build.txt', 'gpu.txt')
+        interim_manifest = json.loads(previous_raw)
+        preboot_patch = previous_patch + self.git('diff', '--binary', 'HEAD', '--',
+                                                  'build.txt', 'gpu.txt', 'image.txt')
+        preboot_manifest = json.loads(previous_raw)
+        current_patch = previous_patch + self.git('diff', '--binary', 'HEAD', '--', *self.additions)
+        for name, (before, after) in self.additions.items():
+            row = {'path': name, 'before': self.guard.digest(before),
+                   'after': self.guard.digest(after), 'mode': '0644'}
+            if name in ('build.txt', 'gpu.txt'):
+                interim_manifest['files'].append(row)
+            if name != 'protection.txt':
+                preboot_manifest['files'].append(row)
+            if name in active:
+                self.previous_bytes[name] = after
+            (self.root / name).write_bytes(after if name in active else before)
+            self.manifest['files'].append(row)
+        interim_manifest['files'].sort(key=lambda row: row['path'])
+        interim_manifest['patch_sha256'] = self.guard.digest(interim_patch)
+        preboot_manifest['files'].sort(key=lambda row: row['path'])
+        preboot_manifest['patch_sha256'] = self.guard.digest(preboot_patch)
+        self.manifest['files'].sort(key=lambda row: row['path'])
+        self.patch_path.write_bytes(current_patch)
+        self.manifest['patch_sha256'] = self.guard.digest(current_patch)
+        self.write_manifest()
+        # Production constants contain the literal hash-pinned eight-file
+        # predecessor. Only this fixture substitutes its smaller signed input.
+        self.guard.PREVIOUS_MANIFEST_RAW = previous_raw
+        self.guard.PREVIOUS_MANIFEST_SHA256 = self.guard.digest(previous_raw)
+        self.guard.PREVIOUS_ADDITIONS = frozenset(self.additions)
+        self.guard.INTERIM_MANIFEST_RAW = self.guard.canonical(interim_manifest)
+        self.guard.INTERIM_MANIFEST_SHA256 = self.guard.digest(self.guard.INTERIM_MANIFEST_RAW)
+        self.guard.INTERIM_ADDITIONS = frozenset(('image.txt', 'protection.txt'))
+        self.guard.PREBOOT_MANIFEST_RAW = self.guard.canonical(preboot_manifest)
+        self.guard.PREBOOT_MANIFEST_SHA256 = self.guard.digest(self.guard.PREBOOT_MANIFEST_RAW)
+        self.guard.PREBOOT_ADDITIONS = frozenset(('protection.txt',))
+        self.full_additions = dict(self.additions)
+        self.additions = {name: values for name, values in self.additions.items() if name not in active}
+
+    def migration_state(self):
+        return self.guard.source_state(self.root, self.manifest, self.guard.GENERATED,
+                                       allow_previous=True)
+
     def test_pristine_source_and_exact_applied_source(self):
         self.assertEqual(self.check(), {'state': 'stock', 'compatibility_sha256': None,
                                       'generated_changed': False})
@@ -197,6 +262,261 @@ class CompatibilityGuard(unittest.TestCase):
         self.assertEqual(self.check()['state'], 'stock')
         self.assertEqual((self.root / 'native.txt').read_bytes(), self.original)
 
+    def test_exact_previous_release_is_apply_only_then_upgrades_idempotently(self):
+        self.previous_release_fixture()
+        self.assertEqual(self.migration_state(),
+                         {'state': 'previous', 'compatibility_sha256': self.guard.PREVIOUS_MANIFEST_SHA256,
+                          'generated_changed': False})
+        with self.assertRaisesRegex(RuntimeError, 'partial_patch'):
+            self.check()
+        result = self.guard.apply(self.root)
+        self.assertEqual(result, self.check())
+        self.assertEqual(result['state'], 'compat')
+        self.assertEqual(result['compatibility_sha256'], self.guard.MANIFEST_SHA256)
+        for name, data in self.previous_bytes.items():
+            self.assertEqual((self.root / name).read_bytes(), data)
+        for name, (_before, after) in self.additions.items():
+            self.assertEqual((self.root / name).read_bytes(), after)
+        with patch.object(self.guard, 'replace_file', side_effect=AssertionError('idempotence wrote a file')):
+            self.assertEqual(self.guard.apply(self.root), result)
+        self.assertEqual(self.git('diff', '--cached', '--name-only'), b'')
+
+    def test_upgrade_rollback_restores_previous_compatibility_and_existing_added_helper(self):
+        self.previous_release_fixture()
+        replace_file = self.guard.replace_file
+        def fail_final_publication(path, data, mode):
+            if path == self.root / 'new-helper.txt':
+                raise OSError('fixture upgrade publication failure')
+            return replace_file(path, data, mode)
+        with patch.object(self.guard, 'replace_file', side_effect=fail_final_publication):
+            with self.assertRaisesRegex(OSError, 'fixture upgrade publication failure'):
+                self.guard.apply(self.root)
+        self.assertEqual(self.migration_state()['state'], 'previous')
+        for name, data in self.previous_bytes.items():
+            self.assertEqual((self.root / name).read_bytes(), data)
+        for name, (before, _after) in self.additions.items():
+            self.assertEqual((self.root / name).read_bytes(), before)
+        with self.assertRaisesRegex(RuntimeError, 'partial_patch'):
+            self.check()
+
+    def test_failed_upgrade_verification_restores_an_already_published_old_added_helper(self):
+        self.previous_release_fixture()
+        source_state = self.guard.source_state
+        def fail_final_verification(root, manifest, generated, **options):
+            observed = source_state(root, manifest, generated, **options)
+            if not options.get('allow_previous') and observed['state'] == 'compat':
+                raise OSError('fixture final verification failure')
+            return observed
+        with patch.object(self.guard, 'source_state', side_effect=fail_final_verification):
+            with self.assertRaisesRegex(OSError, 'fixture final verification failure'):
+                self.guard.apply(self.root)
+        self.assertEqual(self.migration_state()['state'], 'previous')
+        self.assertEqual((self.root / 'new-helper.txt').read_bytes(), self.previous_bytes['new-helper.txt'])
+        for name, (before, _after) in self.additions.items():
+            self.assertEqual((self.root / name).read_bytes(), before)
+
+    def test_previous_release_requires_all_four_new_preimages_to_remain_stock(self):
+        self.previous_release_fixture()
+        for name, (before, after) in self.additions.items():
+            path = self.root / name
+            for data in (after, b'unknown new source\n'):
+                path.write_bytes(data)
+                with self.subTest(name=name, data=data):
+                    with self.assertRaisesRegex(RuntimeError, 'partial_patch'):
+                        self.guard.apply(self.root)
+                    self.assertEqual(path.read_bytes(), data)
+            path.write_bytes(before)
+        for name, data in self.previous_bytes.items():
+            self.assertEqual((self.root / name).read_bytes(), data)
+
+    def test_previous_release_cannot_accept_changed_or_missing_old_file(self):
+        self.previous_release_fixture()
+        for name, data in (('native.txt', b'unknown local edit\n'), ('new-helper.txt', None)):
+            path = self.root / name
+            if data is None:
+                path.unlink()
+            else:
+                path.write_bytes(data)
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(RuntimeError, 'partial_patch'):
+                    self.guard.apply(self.root)
+            path.write_bytes(self.previous_bytes[name])
+
+    def test_upgrade_requires_exact_unchanged_previous_manifest_subset(self):
+        self.previous_release_fixture()
+        native = next(row for row in self.manifest['files'] if row['path'] == 'native.txt')
+        native['after'] = self.guard.digest(b'a different later release\n')
+        self.write_manifest()
+        with self.assertRaisesRegex(RuntimeError, 'partial_patch'):
+            self.guard.apply(self.root)
+        self.assertEqual((self.root / 'native.txt').read_bytes(), self.previous_bytes['native.txt'])
+
+    def test_upgrade_does_not_accept_other_additional_manifest_paths(self):
+        self.previous_release_fixture()
+        self.guard.PREVIOUS_ADDITIONS = frozenset(('build.txt', 'other.txt'))
+        with self.assertRaisesRegex(RuntimeError, 'partial_patch'):
+            self.guard.apply(self.root)
+
+    def test_upgrade_keeps_unknown_source_index_and_generated_output_guards(self):
+        self.previous_release_fixture()
+        output = self.root / self.guard.GENERATED
+        output.write_bytes(b'locally built output\n')
+        self.assertTrue(self.migration_state()['generated_changed'])
+        unknown = self.root / 'unexpected.py'
+        unknown.write_text('unknown\n')
+        with self.assertRaisesRegex(RuntimeError, 'source_changed'):
+            self.guard.apply(self.root)
+        unknown.unlink()
+        self.git('add', 'native.txt')
+        with self.assertRaisesRegex(RuntimeError, 'source_index'):
+            self.guard.apply(self.root)
+        self.git('reset', '-q', 'HEAD', '--', 'native.txt')
+        result = self.guard.apply(self.root)
+        self.assertTrue(result['generated_changed'])
+        self.assertEqual(output.read_bytes(), b'locally built output\n')
+
+    def test_embedded_previous_manifest_has_an_independent_digest(self):
+        self.previous_release_fixture()
+        self.guard.PREVIOUS_MANIFEST_RAW += b' '
+        with self.assertRaisesRegex(RuntimeError, 'previous_manifest_digest'):
+            self.guard.apply(self.root)
+
+    def test_exact_interim_release_is_apply_only_then_upgrades_idempotently(self):
+        self.previous_release_fixture(interim=True)
+        self.assertEqual(self.migration_state(),
+                         {'state': 'previous', 'compatibility_sha256': self.guard.INTERIM_MANIFEST_SHA256,
+                          'generated_changed': False})
+        with self.assertRaisesRegex(RuntimeError, 'partial_patch'):
+            self.check()
+        result = self.guard.apply(self.root)
+        self.assertEqual(result, self.check())
+        self.assertEqual(result['state'], 'compat')
+        self.assertEqual(result['compatibility_sha256'], self.guard.MANIFEST_SHA256)
+        for name, data in self.previous_bytes.items():
+            self.assertEqual((self.root / name).read_bytes(), data)
+        self.assertEqual((self.root / 'image.txt').read_bytes(), self.additions['image.txt'][1])
+        with patch.object(self.guard, 'replace_file', side_effect=AssertionError('idempotence wrote a file')):
+            self.assertEqual(self.guard.apply(self.root), result)
+
+    def test_interim_upgrade_rollback_restores_exact_interim_source_and_digest(self):
+        self.previous_release_fixture(interim=True)
+        source_state = self.guard.source_state
+        def fail_final_verification(root, manifest, generated, **options):
+            observed = source_state(root, manifest, generated, **options)
+            if not options.get('allow_previous') and observed['state'] == 'compat':
+                raise OSError('fixture interim upgrade failure')
+            return observed
+        with patch.object(self.guard, 'source_state', side_effect=fail_final_verification):
+            with self.assertRaisesRegex(OSError, 'fixture interim upgrade failure'):
+                self.guard.apply(self.root)
+        self.assertEqual(self.migration_state()['compatibility_sha256'], self.guard.INTERIM_MANIFEST_SHA256)
+        for name, data in self.previous_bytes.items():
+            self.assertEqual((self.root / name).read_bytes(), data)
+        self.assertEqual((self.root / 'image.txt').read_bytes(), self.additions['image.txt'][0])
+
+    def test_interim_upgrade_requires_exact_unchanged_interim_subset(self):
+        self.previous_release_fixture(interim=True)
+        graphics = next(row for row in self.manifest['files'] if row['path'] == 'gpu.txt')
+        graphics['after'] = self.guard.digest(b'a different renderer version\n')
+        self.write_manifest()
+        with self.assertRaisesRegex(RuntimeError, 'partial_patch'):
+            self.guard.apply(self.root)
+        self.assertEqual((self.root / 'gpu.txt').read_bytes(), self.previous_bytes['gpu.txt'])
+
+    def test_interim_upgrade_rejects_unknown_new_source_and_unrelated_files(self):
+        self.previous_release_fixture(interim=True)
+        image = self.root / 'image.txt'
+        image.write_bytes(b'unknown image parser\n')
+        with self.assertRaisesRegex(RuntimeError, 'partial_patch'):
+            self.guard.apply(self.root)
+        image.write_bytes(self.additions['image.txt'][0])
+        (self.root / 'unknown.txt').write_bytes(b'unknown\n')
+        with self.assertRaisesRegex(RuntimeError, 'source_changed'):
+            self.guard.apply(self.root)
+
+    def test_mixed_old_and_interim_files_cannot_be_adopted_as_either_release(self):
+        self.previous_release_fixture(interim=True)
+        path = self.root / 'gpu.txt'
+        path.write_bytes(self.full_additions['gpu.txt'][0])
+        with self.assertRaisesRegex(RuntimeError, 'partial_patch'):
+            self.guard.apply(self.root)
+        self.assertEqual(path.read_bytes(), self.full_additions['gpu.txt'][0])
+        self.assertEqual((self.root / 'build.txt').read_bytes(), self.previous_bytes['build.txt'])
+
+    def test_embedded_interim_manifest_has_an_independent_digest(self):
+        self.previous_release_fixture(interim=True)
+        self.guard.INTERIM_MANIFEST_RAW += b' '
+        with self.assertRaisesRegex(RuntimeError, 'previous_manifest_digest'):
+            self.guard.apply(self.root)
+
+    def test_exact_preboot_release_is_apply_only_then_upgrades_idempotently(self):
+        self.previous_release_fixture(preboot=True)
+        self.assertEqual(self.migration_state(),
+                         {'state': 'previous', 'compatibility_sha256': self.guard.PREBOOT_MANIFEST_SHA256,
+                          'generated_changed': False})
+        with self.assertRaisesRegex(RuntimeError, 'partial_patch'):
+            self.check()
+        result = self.guard.apply(self.root)
+        self.assertEqual(result, self.check())
+        self.assertEqual(result['state'], 'compat')
+        self.assertEqual(result['compatibility_sha256'], self.guard.MANIFEST_SHA256)
+        for name, data in self.previous_bytes.items():
+            self.assertEqual((self.root / name).read_bytes(), data)
+        self.assertEqual((self.root / 'protection.txt').read_bytes(), self.additions['protection.txt'][1])
+        with patch.object(self.guard, 'replace_file', side_effect=AssertionError('idempotence wrote a file')):
+            self.assertEqual(self.guard.apply(self.root), result)
+
+    def test_preboot_upgrade_rollback_restores_exact_eleven_file_predecessor(self):
+        self.previous_release_fixture(preboot=True)
+        source_state = self.guard.source_state
+        def fail_final_verification(root, manifest, generated, **options):
+            observed = source_state(root, manifest, generated, **options)
+            if not options.get('allow_previous') and observed['state'] == 'compat':
+                raise OSError('fixture readiness upgrade failure')
+            return observed
+        with patch.object(self.guard, 'source_state', side_effect=fail_final_verification):
+            with self.assertRaisesRegex(OSError, 'fixture readiness upgrade failure'):
+                self.guard.apply(self.root)
+        self.assertEqual(self.migration_state()['compatibility_sha256'], self.guard.PREBOOT_MANIFEST_SHA256)
+        for name, data in self.previous_bytes.items():
+            self.assertEqual((self.root / name).read_bytes(), data)
+        self.assertEqual((self.root / 'protection.txt').read_bytes(), self.additions['protection.txt'][0])
+
+    def test_preboot_upgrade_requires_exact_unchanged_eleven_file_subset(self):
+        self.previous_release_fixture(preboot=True)
+        image = next(row for row in self.manifest['files'] if row['path'] == 'image.txt')
+        image['after'] = self.guard.digest(b'a different image parser version\n')
+        self.write_manifest()
+        with self.assertRaisesRegex(RuntimeError, 'partial_patch'):
+            self.guard.apply(self.root)
+        self.assertEqual((self.root / 'image.txt').read_bytes(), self.previous_bytes['image.txt'])
+
+    def test_preboot_upgrade_rejects_unknown_new_source_and_unrelated_files(self):
+        self.previous_release_fixture(preboot=True)
+        protection = self.root / 'protection.txt'
+        protection.write_bytes(b'unknown readiness implementation\n')
+        with self.assertRaisesRegex(RuntimeError, 'partial_patch'):
+            self.guard.apply(self.root)
+        protection.write_bytes(self.additions['protection.txt'][0])
+        (self.root / 'unknown.txt').write_bytes(b'unknown\n')
+        with self.assertRaisesRegex(RuntimeError, 'source_changed'):
+            self.guard.apply(self.root)
+
+    def test_mixed_old_interim_and_preboot_source_cannot_match_an_approved_release(self):
+        self.previous_release_fixture(preboot=True)
+        gpu = self.root / 'gpu.txt'
+        gpu.write_bytes(self.full_additions['gpu.txt'][0])
+        with self.assertRaisesRegex(RuntimeError, 'partial_patch'):
+            self.guard.apply(self.root)
+        self.assertEqual(gpu.read_bytes(), self.full_additions['gpu.txt'][0])
+        self.assertEqual((self.root / 'image.txt').read_bytes(), self.previous_bytes['image.txt'])
+
+    def test_embedded_preboot_manifest_has_an_independent_digest(self):
+        self.previous_release_fixture(preboot=True)
+        self.guard.PREBOOT_MANIFEST_RAW += b' '
+        with self.assertRaisesRegex(RuntimeError, 'previous_manifest_digest'):
+            self.guard.apply(self.root)
+
 
 class BuildCompatibility(unittest.TestCase):
     def setUp(self):
@@ -209,6 +529,36 @@ class BuildCompatibility(unittest.TestCase):
         self.assertEqual(self.runner.official_descriptor(state),
                          {**stock, 'regen_compatibility': '1' * 64})
         self.assertEqual(self.runner.official_descriptor({'state': 'stock'}), stock)
+
+    def test_embedded_predecessor_remains_the_exact_eight_file_release(self):
+        guard = load('compat_predecessor_fixture', 'upstream-compatibility.py')
+        raw = guard.PREVIOUS_MANIFEST_RAW
+        previous = json.loads(raw)
+        self.assertEqual(guard.digest(raw), '748301ce2fbf9715bb93676b624f28eb25c1e9cc2ca08b7888601f6329208488')
+        self.assertEqual(guard.PREVIOUS_MANIFEST_SHA256, guard.digest(raw))
+        self.assertEqual(raw, guard.canonical(previous))
+        self.assertEqual(len(previous['files']), 8)
+        self.assertFalse({row['path'] for row in previous['files']} & guard.PREVIOUS_ADDITIONS)
+
+    def test_embedded_interim_remains_the_exact_ten_file_release(self):
+        guard = load('compat_interim_fixture', 'upstream-compatibility.py')
+        raw = guard.INTERIM_MANIFEST_RAW
+        interim = json.loads(raw)
+        self.assertEqual(guard.digest(raw), '1049ab59fd6d3822db16e9cf53e021ccb25c8f08224158f2072a2f61cf284730')
+        self.assertEqual(guard.INTERIM_MANIFEST_SHA256, guard.digest(raw))
+        self.assertEqual(raw, guard.canonical(interim))
+        self.assertEqual(len(interim['files']), 10)
+        self.assertFalse({row['path'] for row in interim['files']} & guard.INTERIM_ADDITIONS)
+
+    def test_embedded_preboot_remains_the_exact_eleven_file_release(self):
+        guard = load('compat_preboot_fixture', 'upstream-compatibility.py')
+        raw = guard.PREBOOT_MANIFEST_RAW
+        preboot = json.loads(raw)
+        self.assertEqual(guard.digest(raw), 'b69a21becae305a4618ab7775648d608fa2a8b8a474049c2a0461afada021ded')
+        self.assertEqual(guard.PREBOOT_MANIFEST_SHA256, guard.digest(raw))
+        self.assertEqual(raw, guard.canonical(preboot))
+        self.assertEqual(len(preboot['files']), 11)
+        self.assertFalse({row['path'] for row in preboot['files']} & guard.PREBOOT_ADDITIONS)
 
     def test_compatibility_diff_does_not_count_as_generated_binary(self):
         self.package.generated_fence(Path('/unused'), {'generated_changed': False}, {})

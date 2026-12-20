@@ -973,3 +973,470 @@ index 0000000..6d0e209
 +        }
 +    }
 +}
+diff --git a/native/xenoid-zygote/xenoid_gles_vk.c b/native/xenoid-zygote/xenoid_gles_vk.c
+index fde9e55fc605049946e7f87a67a8077dc908af8f..855acc6e4607c4a5e7021067e9e221c57c0f6f07 100644
+--- a/native/xenoid-zygote/xenoid_gles_vk.c
++++ b/native/xenoid-zygote/xenoid_gles_vk.c
+@@ -187,15 +187,28 @@ static int spoof_for_caller(const void *addr) {
+ }
+ 
+ static void resolve_graphics(void) {
+-  real_gl_string = (const GLubyte *(*)(GLenum))next_symbol(RTLD_NEXT, "glGetString");
+-  real_gl_stringi = (const GLubyte *(*)(GLenum, GLuint))next_symbol(RTLD_NEXT, "glGetStringi");
+-  real_gl_int = (void (*)(GLenum, GLint *))next_symbol(RTLD_NEXT, "glGetIntegerv");
+-  real_gl_float = (void (*)(GLenum, GLfloat *))next_symbol(RTLD_NEXT, "glGetFloatv");
+-  real_gl_bool = (void (*)(GLenum, GLboolean *))next_symbol(RTLD_NEXT, "glGetBooleanv");
+-  real_gl_int64 = (void (*)(GLenum, GLint64 *))next_symbol(RTLD_NEXT, "glGetInteger64v");
+-  real_egl_string = (const char *(*)(EGLDisplay, EGLint))next_symbol(RTLD_NEXT, "eglQueryString");
+-  real_egl_current = (EGLContext (*)(void))next_symbol(RTLD_NEXT, "eglGetCurrentContext");
+-  real_egl_proc = (__eglMustCastToProperFunctionPointerType (*)(const char *))next_symbol(RTLD_NEXT, "eglGetProcAddress");
++  /* GLES1 and GLES2 export these same names. RTLD_NEXT can select GLES1's
++     glGetString, whose Android15 entry dereferences an absent per-thread GL
++     dispatch table when clients query before making a context current. The
++     GLES2 platform entry owns modern context/no-context dispatch. Resolve the
++     complete query family from that library, never the first global match.
++     Retain its handle for the lifetime of these cached function pointers. */
++  void *gles = dlopen("libGLESv2.so", RTLD_NOW | RTLD_LOCAL);
++  if (gles) {
++    real_gl_string = (const GLubyte *(*)(GLenum))next_symbol(gles, "glGetString");
++    real_gl_stringi = (const GLubyte *(*)(GLenum, GLuint))next_symbol(gles, "glGetStringi");
++    real_gl_int = (void (*)(GLenum, GLint *))next_symbol(gles, "glGetIntegerv");
++    real_gl_float = (void (*)(GLenum, GLfloat *))next_symbol(gles, "glGetFloatv");
++    real_gl_bool = (void (*)(GLenum, GLboolean *))next_symbol(gles, "glGetBooleanv");
++    real_gl_int64 = (void (*)(GLenum, GLint64 *))next_symbol(gles, "glGetInteger64v");
++  }
++  /* The local GLES2 load can introduce libEGL through DT_NEEDED without
++     publishing it globally. Its handle's dependency scope still resolves the
++     canonical EGL entry points and must not cache a false RTLD_NEXT miss. */
++  void *egl_scope = gles ? gles : RTLD_NEXT;
++  real_egl_string = (const char *(*)(EGLDisplay, EGLint))next_symbol(egl_scope, "eglQueryString");
++  real_egl_current = (EGLContext (*)(void))next_symbol(egl_scope, "eglGetCurrentContext");
++  real_egl_proc = (__eglMustCastToProperFunctionPointerType (*)(const char *))next_symbol(egl_scope, "eglGetProcAddress");
+   real_vk_instance_proc = (PFN_vkVoidFunction (*)(VkInstance, const char *))next_symbol(RTLD_NEXT, "vkGetInstanceProcAddr");
+   real_vk_props = (void (*)(VkPhysicalDevice, VkPhysicalDeviceProperties *))next_symbol(RTLD_NEXT, "vkGetPhysicalDeviceProperties");
+   real_vk_props2 = (void (*)(VkPhysicalDevice, VkPhysicalDeviceProperties2 *))next_symbol(RTLD_NEXT, "vkGetPhysicalDeviceProperties2");
+diff --git a/scripts/make-runtime-context.sh b/scripts/make-runtime-context.sh
+index 7003db78f8dbea2c967747d368dcdebb8926f502..ab31b74a5b4ea3c40f6a3afd1fc53ced8e510eca 100755
+--- a/scripts/make-runtime-context.sh
++++ b/scripts/make-runtime-context.sh
+@@ -211,6 +211,112 @@ except (OSError, UnicodeError, ValueError):
+ PY
+ }
+ 
++stage_android15_host_vm_guard() {
++  python3 - "$1" "$2" <<'PY_HOST_VM_GUARD'
++# XENOID_HOST_VM_GUARD_PY_BEGIN
++import copy
++import hashlib
++import io
++import os
++from pathlib import Path
++import stat
++import sys
++import tarfile
++import tempfile
++
++STOCK_SHA256 = "333225bca070b6a86f0f9ca936466e447537a18409a6ed54f6f6850f70200c3a"
++GUARD_SHA256 = "3ffac0759fd28f732833f7c33d7844fccf878e19c3af0e8419d8750fc9395b74"
++GUARD = b'#!/system/bin/sh\n# Xenoid QA: Android VM tuning belongs to its host, not each guest/display.\n# dev.xenoid.host-vm-isolation/v1\ncase "$#:$1" in\n    1:*) case "$1" in \'\'|*[!0-9]*) exit 2;; esac ;;\n    *) exit 2 ;;\nesac\numask 077\ndirectory=/data/local/tmp/xenoid-host-vm\nmkdir -p "$directory" || exit 1\nchmod 700 "$directory" || exit 1\nprintf \'%s\\n\' "$1" > "$directory/extra_free_kbytes.requested" || exit 1\n# Never write a host-global /proc/sys/vm knob from a container.\nexit 0\n'
++TARGET = "system/bin/extra_free_kbytes.sh"
++AUDIT_DIRECTORY = "system/etc/xenoid-host-vm"
++AUDIT = AUDIT_DIRECTORY + "/extra_free_kbytes.original.sh"
++
++
++def need(value, reason):
++    if not value:
++        raise ValueError("runtime_host_vm_" + reason)
++
++
++def stage_guard(source, destination):
++    need(hashlib.sha256(GUARD).hexdigest() == GUARD_SHA256, "guard_invalid")
++    with os.fdopen(os.open(source, os.O_RDONLY | os.O_NOFOLLOW), "rb") as stream:
++        before = os.fstat(stream.fileno())
++        need(stat.S_ISREG(before.st_mode) and before.st_uid == os.geteuid()
++             and before.st_nlink == 1 and not before.st_mode & 0o022
++             and 0 < before.st_size <= 256 * 1024, "source_archive_invalid")
++        raw = stream.read(256 * 1024 + 1)
++        after = os.fstat(stream.fileno())
++    fields = ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns")
++    need(len(raw) == before.st_size and all(getattr(before, k) == getattr(after, k)
++         == getattr(source.lstat(), k) for k in fields), "source_archive_changed")
++    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as archive:
++        members = archive.getmembers()
++        need(len(members) == 1, "source_archive_members")
++        original = members[0]
++        name = original.name.removeprefix("./")
++        need(name in ("extra_free_kbytes.sh", TARGET) and original.isreg()
++             and not original.linkname and original.size == 5231,
++             "producer_entry_invalid")
++        need(original.uid == 0 and type(original.gid) is int
++             and 0 <= original.gid <= 65535 and original.mode == 0o755,
++             "producer_metadata_invalid")
++        body = archive.extractfile(original).read()
++        need(hashlib.sha256(body).hexdigest() == STOCK_SHA256, "unknown_producer")
++        xattrs = {}
++        for key, value in original.pax_headers.items():
++            if key.startswith(("SCHILY.xattr.", "LIBARCHIVE.xattr.")):
++                xattrs[key] = value
++            else:
++                need(key in {"path", "size", "mtime", "atime", "ctime"},
++                     "producer_metadata_invalid")
++
++    def entry(name, data):
++        member = copy.copy(original)
++        member.name, member.size, member.mtime = name, len(data), 0
++        member.type, member.linkname = tarfile.REGTYPE, ""
++        member.pax_headers = dict(xattrs)
++        return member
++
++    need(not os.path.lexists(destination), "destination_exists")
++    descriptor, temporary = tempfile.mkstemp(prefix=".host-vm-", dir=destination.parent)
++    try:
++        with os.fdopen(descriptor, "wb") as stream:
++            with tarfile.open(fileobj=stream, mode="w", format=tarfile.PAX_FORMAT) as archive:
++                archive.addfile(entry(TARGET, GUARD), io.BytesIO(GUARD))
++                directory = tarfile.TarInfo(AUDIT_DIRECTORY)
++                directory.type, directory.mode, directory.mtime = tarfile.DIRTYPE, 0o755, 0
++                archive.addfile(directory)
++                archive.addfile(entry(AUDIT, body), io.BytesIO(body))
++            stream.flush()
++            os.fchmod(stream.fileno(), 0o644)
++            os.fsync(stream.fileno())
++        os.replace(temporary, destination)
++    finally:
++        if os.path.lexists(temporary):
++            os.unlink(temporary)
++
++
++try:
++    stage_guard(Path(sys.argv[1]), Path(sys.argv[2]))
++except (OSError, ValueError, tarfile.TarError) as error:
++    reason = str(error)
++    if not reason.startswith("runtime_host_vm_"):
++        reason = "runtime_host_vm_archive_invalid"
++    raise SystemExit(reason) from None
++# XENOID_HOST_VM_GUARD_PY_END
++PY_HOST_VM_GUARD
++}
++
++if [[ "${1:-}" == "--host-vm-guard-from-tar" ]]; then
++  if [[ "$#" != 3 ]]; then
++    echo "usage: make-runtime-context.sh --host-vm-guard-from-tar <stock-tar> <guard-tar>" >&2
++    exit 2
++  fi
++  stage_android15_host_vm_guard "$2" "$3"
++  exit 0
++fi
++
++
+ if [[ "${1:-}" == "--canonicalize-only" ]]; then
+   if [[ "$#" != 2 ]]; then
+     echo "usage: make-runtime-context.sh --canonicalize-only <context-directory>" >&2
+@@ -479,6 +585,15 @@ if command -v "${DOCKER[0]}" >/dev/null 2>&1; then
+     "${DOCKER[@]}" cp "$_cid:/system/framework/services.jar" "$OUT/payload/services.jar" >/dev/null || _required_extract_ok=0
+     "${DOCKER[@]}" cp "$_cid:/system/framework/telephony-common.jar" "$OUT/payload/telephony-common.base.jar" >/dev/null || _required_extract_ok=0
+     "${DOCKER[@]}" cp "$_cid:/vendor/lib64/libpuresoftkeymasterdevice.so" "$OUT/payload/libpuresoftkeymasterdevice.so" >/dev/null || _required_extract_ok=0
++    # XENOID_HOST_VM_STAGE_BEGIN
++    if [[ "$ARCH_API" == "35" ]]; then
++      # Extract immutable metadata without starting Android or its APEX runtime.
++      # Bake the guard before init can write host-global VM tuning on each boot.
++      "${DOCKER[@]}" cp "$_cid:/system/bin/extra_free_kbytes.sh" - > "$OUT/.stock-host-vm.tar"
++      stage_android15_host_vm_guard "$OUT/.stock-host-vm.tar" "$OUT/payload/host-vm-guard.tar"
++      rm -f "$OUT/.stock-host-vm.tar"
++    fi
++    # XENOID_HOST_VM_STAGE_END
+     if [[ "$GOOGLE_PROVIDER" == "microg" ]]; then
+       # The microG product policy is pinned against this exact base image's
+       # framework resources and requires the AOSP location provider library.
+@@ -990,6 +1105,12 @@ cat >> "$OUT/Dockerfile" <<'DOCKER'
+ # table looks like a physical device (no container overlayfs/binds anywhere).
+ ENTRYPOINT ["/xenoid-init","/data/xenoid-rootfs.img","/data/xenoid-data.img","/init","qemu=1","androidboot.hardware=raven","androidboot.hardware.sku=G8V0U","androidboot.mode=normal","androidboot.bootreason=reboot,normal","androidboot.verifiedbootstate=green","androidboot.flash.locked=1","androidboot.vbmeta.device_state=locked","androidboot.veritymode=enforcing","androidboot.use_redroid_c2=1"]
+ DOCKER
++# XENOID_HOST_VM_DOCKER_BEGIN
++if [[ "$ARCH_API" == "35" ]]; then
++  # ADD extracts the exact validated producer tar with its uid/gid/mode/xattrs.
++  printf '%s\n' 'ADD payload/host-vm-guard.tar /' >> "$OUT/Dockerfile"
++fi
++# XENOID_HOST_VM_DOCKER_END
+ python3 - "$OUT" "$ARCH_HW" "$ARCH_PLATFORM" "$ARCH_SKU" <<'PYA2'
+ from pathlib import Path
+ import sys
+diff --git a/src/xenoid/runtime_image.py b/src/xenoid/runtime_image.py
+index 3afe06c7d3f08f16d289249a8d5aeca593dab930..dc142db8e529b93fd859e8a55da454326396fd2e 100644
+--- a/src/xenoid/runtime_image.py
++++ b/src/xenoid/runtime_image.py
+@@ -57,7 +57,15 @@ _MAX_LAYER_METADATA_BYTES = 4 * 1024 * 1024
+ # bumping it retires every content label minted before the verifier gained a
+ # check, so cached or already-running images can never bypass newly added
+ # payload proof.
+-_PAYLOAD_VERIFICATION_CONTRACT = "layer-replay/v5"
++_PAYLOAD_VERIFICATION_CONTRACT = "layer-replay/v6-host-vm-tar"
++_HOST_VM_TAR_SOURCE = "payload/host-vm-guard.tar"
++_HOST_VM_DIRECTORY = "system/etc/xenoid-host-vm"
++_HOST_VM_FILES = {
++    "system/bin/extra_free_kbytes.sh": (
++        "3ffac0759fd28f732833f7c33d7844fccf878e19c3af0e8419d8750fc9395b74", 476),
++    _HOST_VM_DIRECTORY + "/extra_free_kbytes.original.sh": (
++        "333225bca070b6a86f0f9ca936466e447537a18409a6ed54f6f6850f70200c3a", 5231),
++}
+ _LAYER_TAR_MODES = {
+     "application/vnd.docker.image.rootfs.diff.tar.gzip": "r|gz",
+     "application/vnd.oci.image.layer.v1.tar": "r|",
+@@ -1993,8 +2001,8 @@ class RuntimeImageBuilder:
+     @staticmethod
+     def _archive_copy_map(
+         context_path: Path,
+-    ) -> tuple[tuple[str, str, bool], ...]:
+-        """Return normalized ``(source, destination, destination_is_dir)`` rules.
++    ) -> tuple[tuple[str, str, bool, bool], ...]:
++        """Return ``(source, destination, destination_is_dir, extract_guard)``.
+ 
+         The generated Dockerfile emits one two-argument COPY per line. Reject
+         syntax that would make destination expansion ambiguous instead of
+@@ -2005,10 +2013,18 @@ class RuntimeImageBuilder:
+             lines = dockerfile.read_text(encoding="utf-8").splitlines()
+         except OSError as exc:
+             raise RuntimeImageError("runtime_image_payload_manifest_invalid") from exc
+-        rules: list[tuple[str, str, bool]] = []
++        rules: list[tuple[str, str, bool, bool]] = []
++        guard_seen = False
+         for line in lines:
+-            if line.startswith("ADD "):
+-                raise RuntimeImageError("runtime_image_payload_manifest_invalid")
++            if re.match(r"\s*ADD(?=\s|\\|$)", line, re.IGNORECASE):
++                # This one locally generated tar preserves Android's producer
++                # metadata. Its exact members are proved below and expanded
++                # into the same exported-layer proof as ordinary COPY bytes.
++                if line != "ADD " + _HOST_VM_TAR_SOURCE + " /" or guard_seen:
++                    raise RuntimeImageError("runtime_image_payload_manifest_invalid")
++                rules.append((_HOST_VM_TAR_SOURCE, "", True, True))
++                guard_seen = True
++                continue
+             if not line.startswith("COPY "):
+                 continue
+             tokens = line[5:].split()
+@@ -2046,12 +2062,73 @@ class RuntimeImageBuilder:
+                     str(source),
+                     normalized_destination,
+                     destination_token.endswith("/"),
++                    False,
+                 )
+             )
+         if not rules:
+             raise RuntimeImageError("runtime_image_payload_manifest_invalid")
+         return tuple(rules)
+ 
++    def _host_vm_tar_payload(
++        self, path: Path, identity: tuple[str, int]
++    ) -> dict[str, tuple[str, int]]:
++        """Validate the bounded, exact guard tar before trusting ADD expansion."""
++        self._payload_budget_check()
++
++        def need(value: bool) -> None:
++            if not value:
++                raise RuntimeImageError("runtime_image_payload_manifest_invalid")
++
++        try:
++            with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as stream:
++                before = os.fstat(stream.fileno())
++                need(stat.S_ISREG(before.st_mode) and before.st_uid == os.getuid()
++                     and before.st_nlink == 1 and not before.st_mode & 0o022
++                     and 0 < before.st_size <= 64 * 1024)
++                raw = stream.read(64 * 1024 + 1)
++                after = os.fstat(stream.fileno())
++            current = path.lstat()
++            fields = ("st_dev", "st_ino", "st_mode", "st_uid", "st_gid", "st_nlink",
++                      "st_size", "st_mtime_ns", "st_ctime_ns")
++            need(all(getattr(before, field) == getattr(after, field) == getattr(current, field)
++                     for field in fields))
++            need(len(raw) == before.st_size == identity[1]
++                 and hashlib.sha256(raw).hexdigest() == identity[0])
++            with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as archive:
++                members = archive.getmembers()
++                names = [member.name for member in members]
++                need(len(names) == 3 and set(names) == {*_HOST_VM_FILES, _HOST_VM_DIRECTORY})
++                file_metadata = []
++                payload = {}
++                end = 0
++                for member in members:
++                    self._payload_budget_check()
++                    end = max(end, member.offset_data + ((member.size + 511) // 512) * 512)
++                    need(not member.linkname and member.mtime == 0)
++                    if member.name == _HOST_VM_DIRECTORY:
++                        need(member.type == tarfile.DIRTYPE and member.size == 0
++                             and member.uid == member.gid == 0 and member.mode == 0o755
++                             and not member.pax_headers)
++                        continue
++                    expected = _HOST_VM_FILES[member.name]
++                    need(member.type in (tarfile.REGTYPE, tarfile.AREGTYPE)
++                         and member.uid == 0 and 0 <= member.gid <= 65535
++                         and member.mode == 0o755 and member.size == expected[1]
++                         and all(key.startswith(("SCHILY.xattr.", "LIBARCHIVE.xattr."))
++                                 for key in member.pax_headers))
++                    body = archive.extractfile(member).read()
++                    need((hashlib.sha256(body).hexdigest(), len(body)) == expected)
++                    file_metadata.append((member.uid, member.gid, member.mode,
++                                          member.uname, member.gname, member.pax_headers))
++                    payload[member.name] = expected
++                need(file_metadata[0] == file_metadata[1] and not any(raw[end:]))
++            self._payload_budget_check()
++            return payload
++        except RuntimeImageError:
++            raise
++        except (OSError, ValueError, tarfile.TarError, EOFError, RecursionError) as exc:
++            raise RuntimeImageError("runtime_image_payload_manifest_invalid") from exc
++
+     def _archive_member_index(
+         self,
+         archive: tarfile.TarFile,
+@@ -2518,6 +2595,7 @@ class RuntimeImageBuilder:
+         normalized mtime across a content-only change (observed 2026-09-18 with
+         a constant-only zygote shim edit). Replay the exported image layers and
+         compare every file destination produced by every Dockerfile COPY rule
++        and the one exact, independently validated host VM guard ADD archive
+         against the verified context manifest.
+         """
+         rules = self._archive_copy_map(context_path)
+@@ -2569,8 +2647,16 @@ class RuntimeImageBuilder:
+                 raise RuntimeImageError("runtime_image_payload_manifest_invalid")
+             expected[destination] = source
+ 
+-        for source, destination, destination_is_dir in rules:
++        for source, destination, destination_is_dir, extract_guard in rules:
+             source_type = entry_types.get(source)
++            if extract_guard:
++                if source_type != "file":
++                    raise RuntimeImageError("runtime_image_payload_manifest_invalid")
++                for target, identity in self._host_vm_tar_payload(
++                    context_path / source, source_files[source]
++                ).items():
++                    add_expected(target, identity)
++                continue
+             if source_type == "file":
+                 target = (
+                     str(PurePosixPath(destination) / PurePosixPath(source).name)
+diff --git a/src/xenoid/protection.py b/src/xenoid/protection.py
+index 7106c920dcdca17c8699c90d3ecf59e87ed343a9..aba147e425d9bbecedd0b1103619c737b95ecac2 100644
+--- a/src/xenoid/protection.py
++++ b/src/xenoid/protection.py
+@@ -2897,33 +2897,93 @@ printf '{{"ok":true,"netnsCookie":%s,"cgroupPath":"%s"}}\n' "$net_cookie" "$cgro
+         except BaseException:
+             return {"ok": False, "error": "shared_protection_scope_unregister_failed"}
+     def _statfs_fsid_leaf(self) -> dict[str, Any]:
+-        """Read the instance-local staged FSID leaf from the owned container."""
+-        read = self.runtime.docker_exec(
+-            [
+-                "sh",
+-                "-c",
+-                f"test ! -e {STATFS_FSID_LEAF} || "
+-                f"{{ test -f {STATFS_FSID_LEAF} && test ! -L {STATFS_FSID_LEAF} "
+-                f"&& cat {STATFS_FSID_LEAF}; }}",
+-            ],
+-            timeout=10,
+-        )
+-        if read.get("ok") is not True:
+-            return {
+-                "ok": False,
+-                "code": "statfs_fsid_leaf_unreadable",
+-                "error": "statfs_fsid_leaf_unreadable",
+-            }
+-        value = str(read.get("stdout") or "").strip()
+-        if not value:
+-            return {"ok": True, "value": None}
+-        if re.fullmatch(r"[0-9a-f]{16}", value) is None:
+-            return {
+-                "ok": False,
+-                "code": "statfs_fsid_leaf_invalid",
+-                "error": "statfs_fsid_leaf_invalid",
+-            }
+-        return {"ok": True, "value": value}
++        """Read one pinned runtime's leaf across bounded bootstrap exec races.
++
++        Docker start can return while Android's shell/APEX bootstrap is still
++        settling. Retry unavailable reads within the original ten-second and
++        inherited command budget, never accepting a successor container or a
++        restarted userspace epoch. Leaf validation and publication are separate.
++        """
++        unavailable = {"ok": False, "code": "statfs_fsid_leaf_unreadable",
++                       "error": "statfs_fsid_leaf_unreadable"}
++        deadline = time.monotonic() + (bounded_timeout(10.0) or 10.0)
++        cancelled = getattr(self.runtime, "cancellation_event", None)
++
++        def remaining() -> float:
++            return deadline - time.monotonic()
++
++        def stopping() -> bool:
++            try:
++                is_set = getattr(cancelled, "is_set", None)
++                if is_set is not None:
++                    return bool(is_set())
++                return bool(cancelled()) if callable(cancelled) else False
++            except BaseException:
++                return True
++
++        def binding() -> Optional[tuple[str, str, int, str]]:
++            if stopping() or remaining() <= 0:
++                return None
++            inspect_lock = getattr(self.runtime, "_docker_inspect_lock", None)
++            acquired = False
++            try:
++                if inspect_lock is not None:
++                    acquired = inspect_lock.acquire(timeout=max(0.001, remaining()))
++                    if not acquired or stopping() or remaining() <= 0:
++                        return None
++                # Status observations cache inspect records. A before/after
++                # epoch fence must sample Docker afresh, keeping unrelated
++                # observation entries intact and serializing this one eviction.
++                cache = getattr(self.runtime, "_docker_inspect_cache", None)
++                if cache is not None:
++                    name = getattr(getattr(self.runtime, "lease", None), "container_name", None)
++                    if not acquired or not isinstance(cache, dict) or not isinstance(name, str):
++                        return None
++                    cache.pop(("container", name), None)
++                owned, _error = self.runtime._owned_container_record(timeout=min(2.0, remaining()))
++                state = owned.get("State") if isinstance(owned, Mapping) else None
++                cid = owned.get("Id") if isinstance(owned, Mapping) else None
++                image = owned.get("Image") if isinstance(owned, Mapping) else None
++                if (not isinstance(state, Mapping) or state.get("Running") is not True
++                        or type(state.get("Pid")) is not int or state["Pid"] <= 0
++                        or not isinstance(state.get("StartedAt"), str) or not state["StartedAt"]
++                        or not isinstance(cid, str) or re.fullmatch(r"[0-9a-f]{64}", cid) is None
++                        or not isinstance(image, str) or re.fullmatch(r"sha256:[0-9a-f]{64}", image) is None):
++                    return None
++                return cid, image, state["Pid"], state["StartedAt"]
++            except BaseException:
++                return None
++            finally:
++                if acquired:
++                    inspect_lock.release()
++
++        pinned = binding()
++        if pinned is None:
++            return dict(unavailable)
++        while not stopping() and remaining() > 0:
++            read = self._statfs_fsid_container_exec(
++                pinned[0],
++                ["sh", "-c", f"test ! -e {STATFS_FSID_LEAF} || "
++                 f"{{ test -f {STATFS_FSID_LEAF} && test ! -L {STATFS_FSID_LEAF} "
++                 f"&& cat {STATFS_FSID_LEAF}; }}"],
++                timeout=min(2.0, remaining()),
++            )
++            if binding() != pinned:
++                return dict(unavailable)
++            if read.get("ok") is True:
++                value = str(read.get("stdout") or "").strip()
++                if not value:
++                    return {"ok": True, "value": None}
++                if re.fullmatch(r"[0-9a-f]{16}", value) is None:
++                    return {"ok": False, "code": "statfs_fsid_leaf_invalid",
++                            "error": "statfs_fsid_leaf_invalid"}
++                return {"ok": True, "value": value}
++            if stopping() or remaining() <= 0:
++                break
++            time.sleep(min(0.2, remaining()))
++            if binding() != pinned:
++                return dict(unavailable)
++        return dict(unavailable)
+ 
+     def _statfs_fsid_container_exec(
+         self,

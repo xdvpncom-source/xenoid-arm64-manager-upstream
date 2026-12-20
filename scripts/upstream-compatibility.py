@@ -13,10 +13,23 @@ import sys
 import tempfile
 
 BASE_COMMIT = '0a76ed95c3555cce945873b9591fba7e3ea2eb36'
-MANIFEST_SHA256 = '748301ce2fbf9715bb93676b624f28eb25c1e9cc2ca08b7888601f6329208488'
+MANIFEST_SHA256 = '77200aa681d5954e56bd6302a92b0393f99d1fb3dfecb2b311b0134299eccf33'
 SCHEMA = 'dev.xenoid.regeneration-compat/v1'
 GENERATED = 'native/xenoid-proxy-sandbox/xenoid-proxy-sandbox'
 SHA = re.compile(r'[0-9a-f]{64}')
+PREVIOUS_MANIFEST_SHA256 = '748301ce2fbf9715bb93676b624f28eb25c1e9cc2ca08b7888601f6329208488'
+# This exact release is an apply-only migration input. Runtime verification
+# continues to require every file from the current approved manifest.
+PREVIOUS_MANIFEST_RAW = b'{"base_commit":"0a76ed95c3555cce945873b9591fba7e3ea2eb36","files":[{"after":"97c8f56a392f52ab715a996390d912a3ae67437d88e8fac6876f1ac7c29d6d02","before":"0842cdf4bf75b3dca3d4237750ece14628f30cc7f2acf5471fc642015fdc815e","mode":"0644","path":"daemon/app/src/main/java/dev/xenoid/daemon/LocationIdentityManager.java"},{"after":"a4641afb83bbd5bd987c4a18429950c764c7f68ed86a04c3831dc13d7263d7fd","before":null,"mode":"0644","path":"daemon/app/src/main/java/dev/xenoid/daemon/UserUiPreferences.java"},{"after":"90aa78c1b8df6649debb1efd5d2a5a8d5a116ac1f217d132e0d38bdcb959ba2f","before":"2dc0a2681ada17e8240a77c5476b33d3837a73e73d8b96b22eac52caea2ccd9c","mode":"0644","path":"data/cellular/carriers.json"},{"after":"a8a7dc58d06ed10762e365d66cba61e290418a90485ac6d93f662e109b74e7c0","before":"2b62e0e73077ee34fa2b3f20fff4b9e01837d1b30d1e42fc0fa63f55874488fc","mode":"0644","path":"data/cellular/provenance.json"},{"after":"2ffb195f75d1af7f8a8428ff43c2d68f3420610858978119b60048e0d63c9833","before":"475dc800f4b4480d01f86d5a24a33f7975b76d52aa3d4d099a589028d3ca1c91","mode":"0644","path":"src/xenoid/cellular.py"},{"after":"7f469dadd86edb3f243f0e7ca713993a091d60e89705b086264a41be4f205407","before":"83eb4bb0eaea5ed6d491aaeb1cc34d244c5de2956dfe2d8572e0cd9f5d96b705","mode":"0644","path":"src/xenoid/cli/device.py"},{"after":"70374d92ded257eb614e5845a95ccba378d96be0f0749ac11b6d7b6d3fc427f3","before":"e22d3d9b11fc1f53bb1e4da243384bcac5da58a996bf3ba1a5ea73b92eef8c17","mode":"0644","path":"src/xenoid/device_identity.py"},{"after":"875b0bc4d425fb34dd3e559c89eff8f1e24cd33cfc05427f7d296cd21f44df9f","before":"9c1d0eb4cc6f74849ebc17ce15e03984bbeee4325b1b4ddbf0405884ec1e73fe","mode":"0644","path":"src/xenoid/location.py"}],"patch_sha256":"385bc9c70defb15d4f50e1c2b382ead3b3495c9e8ac26b8aad23da73469373b1","schema":"dev.xenoid.regeneration-compat/v1"}\n'
+PREVIOUS_ADDITIONS = frozenset(('native/xenoid-zygote/xenoid_gles_vk.c',
+                                'scripts/make-runtime-context.sh', 'src/xenoid/runtime_image.py',
+                                'src/xenoid/protection.py'))
+INTERIM_MANIFEST_SHA256 = '1049ab59fd6d3822db16e9cf53e021ccb25c8f08224158f2072a2f61cf284730'
+INTERIM_MANIFEST_RAW = b"{\"base_commit\":\"0a76ed95c3555cce945873b9591fba7e3ea2eb36\",\"files\":[{\"after\":\"97c8f56a392f52ab715a996390d912a3ae67437d88e8fac6876f1ac7c29d6d02\",\"before\":\"0842cdf4bf75b3dca3d4237750ece14628f30cc7f2acf5471fc642015fdc815e\",\"mode\":\"0644\",\"path\":\"daemon/app/src/main/java/dev/xenoid/daemon/LocationIdentityManager.java\"},{\"after\":\"a4641afb83bbd5bd987c4a18429950c764c7f68ed86a04c3831dc13d7263d7fd\",\"before\":null,\"mode\":\"0644\",\"path\":\"daemon/app/src/main/java/dev/xenoid/daemon/UserUiPreferences.java\"},{\"after\":\"90aa78c1b8df6649debb1efd5d2a5a8d5a116ac1f217d132e0d38bdcb959ba2f\",\"before\":\"2dc0a2681ada17e8240a77c5476b33d3837a73e73d8b96b22eac52caea2ccd9c\",\"mode\":\"0644\",\"path\":\"data/cellular/carriers.json\"},{\"after\":\"a8a7dc58d06ed10762e365d66cba61e290418a90485ac6d93f662e109b74e7c0\",\"before\":\"2b62e0e73077ee34fa2b3f20fff4b9e01837d1b30d1e42fc0fa63f55874488fc\",\"mode\":\"0644\",\"path\":\"data/cellular/provenance.json\"},{\"after\":\"d60aba438a79c5739c47e1ca608c369b94622d99d4a5a501d5bc961f4d6e09f5\",\"before\":\"dd2acb9f2beeafd7113b3cab40f6a273c56f5390cc9c4af6eb3f96beb988589e\",\"mode\":\"0644\",\"path\":\"native/xenoid-zygote/xenoid_gles_vk.c\"},{\"after\":\"e91d5b967763e081dd17c396a42aca6a27f40b284e7007ca8d6f3b3e139ea3bd\",\"before\":\"f43fbf94f36030c759016a96a731c53d03f4dc16ce7e8b6aa3d93543b1ce8629\",\"mode\":\"0755\",\"path\":\"scripts/make-runtime-context.sh\"},{\"after\":\"2ffb195f75d1af7f8a8428ff43c2d68f3420610858978119b60048e0d63c9833\",\"before\":\"475dc800f4b4480d01f86d5a24a33f7975b76d52aa3d4d099a589028d3ca1c91\",\"mode\":\"0644\",\"path\":\"src/xenoid/cellular.py\"},{\"after\":\"7f469dadd86edb3f243f0e7ca713993a091d60e89705b086264a41be4f205407\",\"before\":\"83eb4bb0eaea5ed6d491aaeb1cc34d244c5de2956dfe2d8572e0cd9f5d96b705\",\"mode\":\"0644\",\"path\":\"src/xenoid/cli/device.py\"},{\"after\":\"70374d92ded257eb614e5845a95ccba378d96be0f0749ac11b6d7b6d3fc427f3\",\"before\":\"e22d3d9b11fc1f53bb1e4da243384bcac5da58a996bf3ba1a5ea73b92eef8c17\",\"mode\":\"0644\",\"path\":\"src/xenoid/device_identity.py\"},{\"after\":\"875b0bc4d425fb34dd3e559c89eff8f1e24cd33cfc05427f7d296cd21f44df9f\",\"before\":\"9c1d0eb4cc6f74849ebc17ce15e03984bbeee4325b1b4ddbf0405884ec1e73fe\",\"mode\":\"0644\",\"path\":\"src/xenoid/location.py\"}],\"patch_sha256\":\"148a6ed6d4e5f62d783e083682610d3a3cbeece96c0e6df2c2dc26abdbe4acd5\",\"schema\":\"dev.xenoid.regeneration-compat/v1\"}\n"
+INTERIM_ADDITIONS = frozenset(('src/xenoid/runtime_image.py', 'src/xenoid/protection.py'))
+PREBOOT_MANIFEST_SHA256 = 'b69a21becae305a4618ab7775648d608fa2a8b8a474049c2a0461afada021ded'
+PREBOOT_MANIFEST_RAW = b"{\"base_commit\":\"0a76ed95c3555cce945873b9591fba7e3ea2eb36\",\"files\":[{\"after\":\"97c8f56a392f52ab715a996390d912a3ae67437d88e8fac6876f1ac7c29d6d02\",\"before\":\"0842cdf4bf75b3dca3d4237750ece14628f30cc7f2acf5471fc642015fdc815e\",\"mode\":\"0644\",\"path\":\"daemon/app/src/main/java/dev/xenoid/daemon/LocationIdentityManager.java\"},{\"after\":\"a4641afb83bbd5bd987c4a18429950c764c7f68ed86a04c3831dc13d7263d7fd\",\"before\":null,\"mode\":\"0644\",\"path\":\"daemon/app/src/main/java/dev/xenoid/daemon/UserUiPreferences.java\"},{\"after\":\"90aa78c1b8df6649debb1efd5d2a5a8d5a116ac1f217d132e0d38bdcb959ba2f\",\"before\":\"2dc0a2681ada17e8240a77c5476b33d3837a73e73d8b96b22eac52caea2ccd9c\",\"mode\":\"0644\",\"path\":\"data/cellular/carriers.json\"},{\"after\":\"a8a7dc58d06ed10762e365d66cba61e290418a90485ac6d93f662e109b74e7c0\",\"before\":\"2b62e0e73077ee34fa2b3f20fff4b9e01837d1b30d1e42fc0fa63f55874488fc\",\"mode\":\"0644\",\"path\":\"data/cellular/provenance.json\"},{\"after\":\"d60aba438a79c5739c47e1ca608c369b94622d99d4a5a501d5bc961f4d6e09f5\",\"before\":\"dd2acb9f2beeafd7113b3cab40f6a273c56f5390cc9c4af6eb3f96beb988589e\",\"mode\":\"0644\",\"path\":\"native/xenoid-zygote/xenoid_gles_vk.c\"},{\"after\":\"e91d5b967763e081dd17c396a42aca6a27f40b284e7007ca8d6f3b3e139ea3bd\",\"before\":\"f43fbf94f36030c759016a96a731c53d03f4dc16ce7e8b6aa3d93543b1ce8629\",\"mode\":\"0755\",\"path\":\"scripts/make-runtime-context.sh\"},{\"after\":\"2ffb195f75d1af7f8a8428ff43c2d68f3420610858978119b60048e0d63c9833\",\"before\":\"475dc800f4b4480d01f86d5a24a33f7975b76d52aa3d4d099a589028d3ca1c91\",\"mode\":\"0644\",\"path\":\"src/xenoid/cellular.py\"},{\"after\":\"7f469dadd86edb3f243f0e7ca713993a091d60e89705b086264a41be4f205407\",\"before\":\"83eb4bb0eaea5ed6d491aaeb1cc34d244c5de2956dfe2d8572e0cd9f5d96b705\",\"mode\":\"0644\",\"path\":\"src/xenoid/cli/device.py\"},{\"after\":\"70374d92ded257eb614e5845a95ccba378d96be0f0749ac11b6d7b6d3fc427f3\",\"before\":\"e22d3d9b11fc1f53bb1e4da243384bcac5da58a996bf3ba1a5ea73b92eef8c17\",\"mode\":\"0644\",\"path\":\"src/xenoid/device_identity.py\"},{\"after\":\"875b0bc4d425fb34dd3e559c89eff8f1e24cd33cfc05427f7d296cd21f44df9f\",\"before\":\"9c1d0eb4cc6f74849ebc17ce15e03984bbeee4325b1b4ddbf0405884ec1e73fe\",\"mode\":\"0644\",\"path\":\"src/xenoid/location.py\"},{\"after\":\"ed04b0a1a11a64086f1ef230c4bc61e11ad40c3176b0fd36dd3ae1c44658b31c\",\"before\":\"5ef25cf0bd0e6b5d8d1ad713f189824cb37b036d65497ff85f680ad81d1be787\",\"mode\":\"0644\",\"path\":\"src/xenoid/runtime_image.py\"}],\"patch_sha256\":\"f9115b321c71fd5d406542ce6f74f662a8b2e2c891871c9307648e0aabbfc0fe\",\"schema\":\"dev.xenoid.regeneration-compat/v1\"}\n"
+PREBOOT_ADDITIONS = frozenset(('src/xenoid/protection.py',))
 
 
 def need(condition, reason):
@@ -105,7 +118,29 @@ def git(root, *args, check=True):
     return result
 
 
-def source_state(root, manifest, generated_output):
+def previous_files(manifest, actual_files):
+    """Match one complete pinned predecessor and return its rows and digest."""
+    current = {row['path']: row for row in manifest['files']}
+    candidates = ((PREVIOUS_MANIFEST_RAW, PREVIOUS_MANIFEST_SHA256, PREVIOUS_ADDITIONS),
+                  (INTERIM_MANIFEST_RAW, INTERIM_MANIFEST_SHA256, INTERIM_ADDITIONS),
+                  (PREBOOT_MANIFEST_RAW, PREBOOT_MANIFEST_SHA256, PREBOOT_ADDITIONS))
+    for raw, approved_sha256, additions in candidates:
+        need(digest(raw) == approved_sha256, 'previous_manifest_digest')
+        previous = json.loads(raw)
+        need(raw == canonical(previous) and previous.get('schema') == SCHEMA,
+             'previous_manifest_invalid')
+        rows = {row['path']: row for row in previous['files']}
+        if (previous['base_commit'] != manifest['base_commit']
+                or set(current) != set(rows) | additions or set(rows) & additions
+                or any(current.get(name) != row for name, row in rows.items())):
+            continue
+        if all(actual_files[row['path']] == (rows[row['path']]['after']
+               if row['path'] in rows else row['before']) for row in manifest['files']):
+            return rows, approved_sha256
+    return None
+
+
+def source_state(root, manifest, generated_output, *, allow_previous=False):
     root = Path(root).absolute()
     need(root.resolve(strict=True) == root and root.is_dir(), 'source_symlink')
     info = root.lstat()
@@ -124,7 +159,7 @@ def source_state(root, manifest, generated_output):
         name = item[3:].decode('utf-8')
         need(name not in changes, 'source_status_duplicate')
         changes[name] = item[:3]
-    before_matches, after_matches = [], []
+    before_matches, after_matches, actual_files = [], [], {}
     expected_changes = {}
     for row in manifest['files']:
         name, mode = row['path'], int(row['mode'], 8)
@@ -141,20 +176,28 @@ def source_state(root, manifest, generated_output):
         path = root / name
         exists = os.path.lexists(path)
         actual = digest(regular(path, mode=mode)) if exists else None
+        actual_files[name] = actual
         before_matches.append(actual == row['before'])
         after_matches.append(actual == row['after'])
     generated_changed = generated_output in changes if generated_output else False
     if generated_changed:
         need(changes.pop(generated_output) == b' M ', 'generated_status')
+    compatibility_sha256 = None
     if all(before_matches):
         need(not changes, 'source_changed')
         state = 'stock'
-    else:
-        need(all(after_matches), 'partial_patch')
+    elif all(after_matches):
         need(changes == expected_changes, 'source_changed')
         state = 'compat'
+        compatibility_sha256 = MANIFEST_SHA256
+    else:
+        previous = previous_files(manifest, actual_files) if allow_previous else None
+        need(previous is not None, 'partial_patch')
+        rows, compatibility_sha256 = previous
+        need(changes == {name: expected_changes[name] for name in rows}, 'source_changed')
+        state = 'previous'
     return {'state': state,
-            'compatibility_sha256': MANIFEST_SHA256 if state == 'compat' else None,
+            'compatibility_sha256': compatibility_sha256,
             'generated_changed': generated_changed}
 
 
@@ -186,7 +229,7 @@ def replace_file(path, data, mode):
 def apply(root):
     root = Path(root).absolute()
     manifest, patch = load_manifest()
-    source_state(root, manifest, GENERATED)
+    source_state(root, manifest, GENERATED, allow_previous=True)
     git_dir = Path(git(root, 'rev-parse', '--absolute-git-dir').stdout.decode().strip())
     need(git_dir.resolve(strict=True) == git_dir, 'git_directory_symlink')
     lock = git_dir / 'regeneration-compat.lock'
@@ -195,7 +238,7 @@ def apply(root):
         need(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid()
              and info.st_nlink == 1 and stat.S_IMODE(info.st_mode) == 0o600, 'unsafe_lock')
         fcntl.flock(guard, fcntl.LOCK_EX)
-        initial = source_state(root, manifest, GENERATED)
+        initial = source_state(root, manifest, GENERATED, allow_previous=True)
         if initial['state'] == 'compat':
             return initial
         with tempfile.TemporaryDirectory(prefix='regeneration-compat-', dir=root.parent) as name:
@@ -203,10 +246,14 @@ def apply(root):
             previous = {}
             for row in manifest['files']:
                 path = root / row['path']
-                data = regular(path, mode=int(row['mode'], 8)) if row['before'] is not None else None
-                previous[row['path']] = data
-                if data is not None:
-                    replace_file(stage / row['path'], data, int(row['mode'], 8))
+                previous[row['path']] = (regular(path, mode=int(row['mode'], 8))
+                                         if os.path.lexists(path) else None)
+                if row['before'] is not None:
+                    # The complete patch is based on pinned Git HEAD, including
+                    # when the actual tree already contains the old eight files.
+                    original = git(root, 'show', 'HEAD:' + row['path']).stdout
+                    need(digest(original) == row['before'], 'source_preimage')
+                    replace_file(stage / row['path'], original, int(row['mode'], 8))
             patch_file = stage / 'approved.patch'
             try:
                 patch_file.write_bytes(patch)
@@ -221,7 +268,8 @@ def apply(root):
                 data = regular(stage / row['path'], mode=int(row['mode'], 8))
                 need(digest(data) == row['after'], 'patch_result')
                 updates[row['path']] = data
-            need(source_state(root, manifest, GENERATED) == initial, 'changed_before_apply')
+            need(source_state(root, manifest, GENERATED, allow_previous=True) == initial,
+                 'changed_before_apply')
             written = []
             try:
                 for row in manifest['files']:
