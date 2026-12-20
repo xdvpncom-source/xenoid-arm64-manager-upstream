@@ -1,7 +1,11 @@
 """Exercise the same staged helper payload that the Fleet scheduler sends."""
 from contextlib import nullcontext
 import ast
+import base64
+import copy
+import hashlib
 import json
+import os
 from pathlib import Path
 import runpy
 import sys
@@ -20,7 +24,8 @@ class TestAutomation(unittest.TestCase):
     def setUp(self):
         self.payload = {name:(ROOT/"qa"/name).read_text() for name in
                         ["script_host.py", "script_runtime.py", "qa_graphics.py", "identity_reservations.py",
-                         "qa_ui_preferences.py"]}
+                         "qa_ui_preferences.py", "qa_host_memory.py", "qa_resource_runtime.py",
+                         "qa_profile_runtime.py"]}
         self.ssh = Mock()
         self.ssh.root.return_value = SimpleNamespace(stdout=json.dumps(profile).encode(), code=0)
         self.staged = panel.automation_files(self.ssh, self.payload)
@@ -131,6 +136,144 @@ class TestAutomation(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "preferences helper"):
             panel.automation_files(self.ssh, {**self.payload, "qa_ui_preferences.py": "different"})
 
+    def test_scoped_host_vm_accepts_only_the_verified_android15_original(self):
+        original, adapted = self.payload["qa_host_memory.py"], self.staged["qa_host_memory.py"]
+        old = "34f2a6bfe655d913d81434da1aa7bab9ff56ed5685eed791f5f033f6879f28f9"
+        new = "333225bca070b6a86f0f9ca936466e447537a18409a6ed54f6f6850f70200c3a"
+        self.assertEqual(adapted.replace(new, old).replace("Exact stock Android 15", "Exact stock Android 13"), original)
+        source = (ROOT / "tests/fixtures/extra_free_kbytes_android15.sh").read_bytes()
+        self.assertEqual(len(source), 5231)
+        self.assertEqual(hashlib.sha256(source).hexdigest(), new)
+        helper = self.host_vm_helper()
+        self.assertEqual(helper.STOCK_SHA256, new)
+        with tempfile.TemporaryDirectory() as folder, patch.object(helper.os, "listxattr", return_value=[], create=True):
+            root = Path(folder)
+            (root / "system/bin").mkdir(parents=True)
+            target, backup = root / helper.SCRIPT, root / "original.json"
+            target.write_bytes(source)
+            target.chmod(0o755)
+            before = target.stat()
+            result = helper.patch_producer(root, backup, required_owner=os.getuid())
+            self.assertEqual(result["original_sha256"], new)
+            self.assertEqual(target.read_bytes(), helper.GUARD)
+            saved = json.loads(backup.read_text())
+            self.assertEqual(saved["sha256"], new)
+            self.assertEqual(base64.b64decode(saved["body_base64"]), source)
+            self.assertEqual((saved["mode"], saved["uid"], saved["gid"]),
+                             (0o755, before.st_uid, before.st_gid))
+            saved_bytes = backup.read_bytes()
+            self.assertFalse(helper.patch_producer(root, backup, required_owner=os.getuid())["changed"])
+            self.assertEqual(backup.read_bytes(), saved_bytes)
+            restored = helper.restore_producer(root, backup, required_owner=os.getuid())
+            self.assertEqual(restored["restored_sha256"], new)
+            self.assertEqual(target.read_bytes(), source)
+            self.assertEqual((target.stat().st_mode & 0o777, target.stat().st_uid, target.stat().st_gid),
+                             (0o755, before.st_uid, before.st_gid))
+            self.assertFalse(helper.restore_producer(root, backup, required_owner=os.getuid())["changed"])
+
+    def host_vm_helper(self):
+        helper = ModuleType("official_test_host_vm")
+        helper.__file__ = "qa_host_memory.py"
+        exec(compile(self.staged["qa_host_memory.py"], helper.__file__, "exec"), helper.__dict__)
+        return helper
+
+    def test_android15_guard_rejects_unknown_source_and_corrupt_restore_backup(self):
+        helper = self.host_vm_helper()
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "system/bin").mkdir(parents=True)
+            target, backup = root / helper.SCRIPT, root / "original.json"
+            target.write_bytes(b"unknown producer")
+            target.chmod(0o755)
+            with self.assertRaisesRegex(RuntimeError, "host_vm_unknown_producer"):
+                helper.patch_producer(root, backup, required_owner=os.getuid())
+            self.assertEqual(target.read_bytes(), b"unknown producer")
+            self.assertFalse(backup.exists())
+            target.write_bytes(helper.GUARD)
+            backup.write_text(json.dumps({"sha256": helper.STOCK_SHA256,
+                "body_base64": base64.b64encode(b"tampered original").decode(), "uid": os.getuid()}))
+            with self.assertRaisesRegex(RuntimeError, "host_vm_restore_backup_invalid"):
+                helper.restore_producer(root, backup, required_owner=os.getuid())
+            self.assertEqual(target.read_bytes(), helper.GUARD)
+
+    def test_android15_existing_live_guard_validates_its_original_backup(self):
+        helper = self.host_vm_helper()
+        source = (ROOT / "tests/fixtures/extra_free_kbytes_android15.sh").read_bytes()
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            target = root / "proc/42/root" / helper.SCRIPT
+            target.parent.mkdir(parents=True)
+            target.write_bytes(helper.GUARD)
+            backup = root / "state/originals/abc.json"
+            backup.parent.mkdir(parents=True)
+            saved = {"sha256": helper.STOCK_SHA256, "body_base64": base64.b64encode(source).decode(),
+                     "uid": 0, "gid": target.stat().st_gid}
+            backup.write_text(json.dumps(saved))
+            owned = {"Id": self.cid, "Image": "image", "State": {"Running": True, "Pid": 42}}
+            manager = SimpleNamespace(context=SimpleNamespace(instance_id="abc"),
+                                      _owned_container_record=lambda **_: (owned, None))
+            real_lstat = Path.lstat
+            def metadata(path, *args, **kwargs):
+                info = real_lstat(path, *args, **kwargs)
+                return SimpleNamespace(st_mode=info.st_mode, st_uid=0, st_gid=info.st_gid, st_nlink=1)
+            with patch.object(helper, "STATE", root / "state"), \
+                 patch.object(helper, "Path", side_effect=lambda value: root / "proc" if value == "/proc" else Path(value)), \
+                 patch.object(helper, "process_start", return_value=8), \
+                 patch.object(Path, "lstat", metadata):
+                self.assertFalse(helper.guard_running(manager, owned)["changed"])
+                backup.write_text(json.dumps({**saved, "body_base64": base64.b64encode(b"wrong").decode()}))
+                with self.assertRaisesRegex(RuntimeError, "host_vm_original_backup_conflict"):
+                    helper.guard_running(manager, owned)
+
+    def test_resources_delegate_to_official_owner_and_keep_other_helper_code(self):
+        original, adapted = self.payload["qa_resource_runtime.py"], self.staged["qa_resource_runtime.py"]
+        start, end = original.index("def reconcile_owned("), original.index("def apply_for_broker(")
+        after_start, after_end = adapted.index("def reconcile_owned("), adapted.index("def apply_for_broker(")
+        old_log = '        selected = "generated profile" if "profile_sha256" in result.get("key", {}) else "panel defaults"'
+        new_log = ('        selected = ("native Android 15 runtime" if result.get("native_runtime") is True else\n'
+                   '                    "generated profile" if "profile_sha256" in result.get("key", {}) else "panel defaults")')
+        self.assertEqual((adapted[:after_start] + original[start:end] + adapted[after_end:]).replace(new_log, old_log), original)
+        namespace = {}
+        exec(adapted[after_start:after_end], namespace)
+        self.mod.official_resources = Mock(return_value={"ok": True, "native_runtime": True})
+        result = namespace["reconcile_owned"]("phone-1", self.config, self.host, force=True, broker="broker")
+        self.assertIs(result, self.mod.official_resources.return_value)
+        self.mod.official_resources.assert_called_once_with("phone-1", self.config, self.host, force=True, broker="broker")
+
+    def test_profile_capture_normalizes_only_legacy_render_contract(self):
+        original, adapted = self.payload["qa_profile_runtime.py"], self.staged["qa_profile_runtime.py"]
+        inserted = '    resource = {**resource, "render_fps": None}\n'
+        self.assertEqual(adapted.replace(inserted, "", 1), original)
+        method = next(node for node in ast.parse(adapted).body if isinstance(node, ast.FunctionDef) and node.name == "capture_plan")
+        with tempfile.TemporaryDirectory() as folder:
+            policy_path, resource_path = Path(folder) / "policy", Path(folder) / "resource"
+            policy_path.touch(); resource_path.touch()
+            resource = {"render_fps": 15, "fps": 60, "timeout": 120, "dpi": 560}
+            profile = {"display": {"peakRefreshRateHz": 60}, "input": {"x": {}, "y": {}}}
+            namespace = {"Path": Path, "copy": copy, "CONFIG": policy_path, "RESOURCE_CONFIG": resource_path,
+                         "PLAN_SCHEMA": "plan", "ProfilePending": RuntimeError, "_now": lambda: "now",
+                         "_read_json": lambda path: resource if path == resource_path else {"enabled": True},
+                         "_effective": Mock(return_value=profile), "_execute": Mock(return_value=""),
+                         "_properties": Mock(return_value={}), "validate_policy": Mock(return_value={"enabled": True}),
+                         "_display": Mock(return_value={"physical_size": [1440, 3120], "physical_density": 560,
+                                                       "size": [1440, 3120], "density": 560}),
+                         "_display_period": Mock(return_value=16666666), "validate_profile": Mock(),
+                         "_fresh_contract": Mock(), "_property_capacities": Mock(return_value={}),
+                         "_preflight_profile": Mock(return_value={}), "profile_sha256": Mock(return_value="digest")}
+            exec(compile(ast.Module(body=[method], type_ignores=[]), "qa_profile_runtime.py", "exec"), namespace)
+            plan = namespace["capture_plan"]("broker", "manager", {"container": "same"}, None)
+            self.assertEqual(plan["resource_config"], {**resource, "render_fps": None,
+                             "physical_size": [1440, 3120], "physical_density": 560})
+            self.assertEqual(resource["render_fps"], 15)
+            self.assertIsNone(namespace["_fresh_contract"].call_args.args[0]["render_fps"])
+
+    def test_new_scoped_helper_source_pins_reject_unknown_versions(self):
+        for name, message in (("qa_host_memory.py", "host VM helper"),
+                              ("qa_resource_runtime.py", "resource helper"),
+                              ("qa_profile_runtime.py", "profile helper")):
+            with self.subTest(helper=name), self.assertRaisesRegex(RuntimeError, message):
+                panel.automation_files(self.ssh, {**self.payload, name: "different"})
+
     def test_process_change_between_status_and_launch(self):
         helper = self.managed()
         self.assertTrue(self.verify()["ok"])
@@ -191,7 +334,21 @@ class TestAutomation(unittest.TestCase):
                                     "dry_run=False, _operation_lock_held=True)")
         restored = restored.replace(
             "            self.managed_identity_gate(manager, store, operation_key, receipt or {}, deadline)\n", "")
+        marker, end = "    def set_frame_rate(self, fps, timeout=None):", "\n    def adb("
+        old_rate = before[before.index(marker):before.index(end, before.index(marker))]
+        new_rate = restored[restored.index(marker):restored.index(end, restored.index(marker))]
+        restored = restored.replace(new_rate, old_rate)
         self.assertEqual(restored, before)
+
+    def test_frame_rate_sdk_delegates_to_official_native_owner(self):
+        tree = ast.parse(self.staged["script_host.py"])
+        broker = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "Broker")
+        method = next(node for node in broker.body if isinstance(node, ast.FunctionDef) and node.name == "set_frame_rate")
+        namespace = {}
+        exec(compile(ast.Module(body=[method], type_ignores=[]), "script_host.py", "exec"), namespace)
+        self.mod.official_frame_rate = Mock(return_value={"native_runtime": True})
+        self.assertIs(namespace["set_frame_rate"]("broker", 60, timeout=7), self.mod.official_frame_rate.return_value)
+        self.mod.official_frame_rate.assert_called_once_with("broker", 60, timeout=7)
 
     def test_worker_calls_private_loader_and_accepts_progress_keyword(self):
         tree = ast.parse(self.staged["script_host.py"])

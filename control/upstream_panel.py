@@ -9,6 +9,9 @@ LAUNCHER = "/usr/local/bin/xenoid-fleet"
 GRAPHICS_SHA256 = "311aef17df2d13d20d8a1edb5155b3f1caa6565d7206e6fb0c288cf56d8eaefb"
 RESERVATIONS_SHA256 = "dbb5349342a3a886bfe4528c565f1f210195815961f13b2d1a301bd8a95d3f8e"
 PREFERENCES_SHA256 = "f5c7ec37663677b021c0b7d77c4014f4b2c916fd1b2b2d389d783b7f7d89dd1b"
+HOST_VM_SHA256 = "82d2606cded947ce4d9e7d3e57968e20323609e11769dbcd1d6f256958bbde04"
+RESOURCE_SHA256 = "b00078798f85f54c9935bf0f9acc4be2a371e1e0f1285ed0a7e60c19d849f7b7"
+PROFILE_SHA256 = "e8b2ae1239011a9a406bd7eceb0353fe20b2fad4d807ee8f2787c1d5a59ea526"
 SPEC_PIN = "e6e3980c8d91179b0c10fcb3caf6f9629d531e1d7100b81c7eced5f6b7ddad6f"
 MARKER = "/opt/xenoid-fleet/official-upstream.json"
 PIN = "0a76ed95c3555cce945873b9591fba7e3ea2eb36"
@@ -97,7 +100,47 @@ def automation_files(ssh, files):
                             "                                      dry_run=False, json_output=True, _operation_lock_held=True, operation_id=operation_id)", 1)
     worker = worker.replace("cli._write_up_progress = lambda _event: None",
                             "cli._write_up_progress = lambda _event, **_options: None")
+    start = worker.index("    def set_frame_rate(self, fps, timeout=None):")
+    end = worker.index("\n    def adb(", start)
+    worker = (worker[:start] +
+              "    def set_frame_rate(self, fps, timeout=None):\n"
+              "        from qa_graphics import official_frame_rate\n"
+              "        return official_frame_rate(self, fps, timeout=timeout)\n\n" + worker[end:])
     compile(worker, "script_host.py", "exec")
+    host_vm = files.get("qa_host_memory.py", "")
+    if hashlib.sha256(host_vm.encode()).hexdigest() != HOST_VM_SHA256:
+        raise RemoteError("Unsupported panel host VM helper. Check the controller version.")
+    # This profile pins one Android 15 image. Preserve the producer guard and
+    # every backup/readback check, changing only its exact approved original.
+    host_vm = host_vm.replace(
+        "# Exact stock Android 13 script identified by the deployment source probe.",
+        "# Exact stock Android 15 script identified by the deployment source probe.", 1).replace(
+        "STOCK_SHA256 = '34f2a6bfe655d913d81434da1aa7bab9ff56ed5685eed791f5f033f6879f28f9'",
+        "STOCK_SHA256 = '333225bca070b6a86f0f9ca936466e447537a18409a6ed54f6f6850f70200c3a'", 1)
+    compile(host_vm, "qa_host_memory.py", "exec")
+    resources = files.get("qa_resource_runtime.py", "")
+    if hashlib.sha256(resources.encode()).hexdigest() != RESOURCE_SHA256:
+        raise RemoteError("Unsupported panel resource helper. Check the controller version.")
+    start = resources.index("def reconcile_owned(")
+    end = resources.index("def apply_for_broker(", start)
+    resources = (resources[:start] +
+                 "def reconcile_owned(name, config, manager, *, force=False, broker=None):\n"
+                 "    from qa_graphics import official_resources\n"
+                 "    return official_resources(name, config, manager, force=force, broker=broker)\n\n\n" +
+                 resources[end:])
+    resources = resources.replace(
+        '        selected = "generated profile" if "profile_sha256" in result.get("key", {}) else "panel defaults"',
+        '        selected = ("native Android 15 runtime" if result.get("native_runtime") is True else\n'
+        '                    "generated profile" if "profile_sha256" in result.get("key", {}) else "panel defaults")', 1)
+    compile(resources, "qa_resource_runtime.py", "exec")
+    profiles = files.get("qa_profile_runtime.py", "")
+    if hashlib.sha256(profiles.encode()).hexdigest() != PROFILE_SHA256:
+        raise RemoteError("Unsupported panel profile helper. Check the controller version.")
+    profile_resource = ('    resource = {**resource, "physical_size": display["physical_size"], '
+                        '"physical_density": display["physical_density"]}\n')
+    profiles = profiles.replace(profile_resource,
+                                profile_resource + '    resource = {**resource, "render_fps": None}\n', 1)
+    compile(profiles, "qa_profile_runtime.py", "exec")
     preferences = files.get("qa_ui_preferences.py", "")
     if hashlib.sha256(preferences.encode()).hexdigest() != PREFERENCES_SHA256:
         raise RemoteError("Unsupported panel preferences helper. Check the controller version.")
@@ -121,7 +164,9 @@ def automation_files(ssh, files):
     adapted = reservations[:start] + hook + profile
     compile(adapted, "identity_reservations.py", "exec")
     return {**files, "qa_graphics.py": candidate, "identity_reservations.py": adapted,
-            "script_host.py": worker, "qa_ui_preferences.py": preferences}
+            "script_host.py": worker, "qa_ui_preferences.py": preferences,
+            "qa_host_memory.py": host_vm, "qa_resource_runtime.py": resources,
+            "qa_profile_runtime.py": profiles}
 
 
 def dispatch(jobs, host, ssh, action, ids, parameters, log):

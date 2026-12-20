@@ -1,10 +1,203 @@
-"""Read-only runtime check for the existing Fleet worker on official hosts."""
+"""Native runtime and resource compatibility for the existing Fleet worker."""
 import fcntl
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
+
+
+def _official_resource_binding(manager, owned):
+    """Capture the native resource contract and its immutable live owner."""
+    context, cfg = manager.context, manager.cfg
+    native = {key: getattr(cfg, key, None) for key in
+              ("device_archetype", "cpus", "memory_mb", "gpu_mode", "display_refresh_hz")}
+    if native != {"device_archetype": "pixel-6-pro-a15", "cpus": 2,
+                  "memory_mb": 2048, "gpu_mode": "guest", "display_refresh_hz": 60}:
+        raise ValueError("official_resource_configuration_changed")
+    state, caps = owned.get("State") or {}, owned.get("HostConfig") or {}
+    cid = owned.get("Id")
+    if (not isinstance(cid, str) or re.fullmatch(r"[a-f0-9]{64}", cid) is None
+            or state.get("Running") is not True
+            or type(state.get("Pid")) is not int or state["Pid"] <= 0
+            or not state.get("StartedAt") or not owned.get("Image")
+            or caps.get("NanoCpus") != 2_000_000_000 or caps.get("Memory") != 2048 * 1024 * 1024):
+        raise ValueError("official_resource_runtime_changed")
+    return {"instance_id": context.instance_id, "resource_tag": context.resource_tag,
+            "instance_name": context.instance_name, "state_root": str(context.state_root),
+            "container_id": cid, "image_id": owned["Image"], "pid": state["Pid"],
+            "started_at": state["StartedAt"], "configuration": native,
+            "host_config": json.dumps(caps, sort_keys=True, separators=(",", ":"), allow_nan=False)}
+
+
+def _official_resource_pending(manager, owned, *, include_profile=True):
+    from qa_resource_runtime import pending_profile
+    return (any(os.path.lexists(manager.context.state_root / name) for name in
+                ("device-regenerate-v3.json", "convergence-v1.json",
+                 "device-regenerate-v2.json", "device-regenerate.json"))
+            or (include_profile and pending_profile(manager, owned)))
+
+
+def official_resources(name, config, manager, *, force=False, broker=None):
+    """Verify official resources without replaying the old image's tuning.
+
+    The caller holds the native instance operation lock. The old panel's
+    Bluejay render/WM fields describe a different image and are reported as
+    unsupported. Native configuration and readback remain authoritative.
+    """
+    return _official_resources_verified(name, config, manager, force=force, broker=broker,
+                                        resource_policy=True)
+
+
+def _official_resources_verified(name, config, manager, *, force=False, broker=None, resource_policy):
+    """Share native readback between policy application and FPS assertions.
+
+    Only policy application defers a controller profile marker and isolates the
+    guest VM producer. A profile transaction can assert its completed native
+    display while its own controller marker still exists. Both callers defer
+    native regeneration/convergence journals and verify the same live owner.
+    """
+    from contextlib import nullcontext
+    import hashlib
+    import time
+    from qa_input_ready import validate_display_geometry
+    from script_host import Broker
+
+    seconds = config["timeout"]
+    if type(seconds) is not int or seconds < 0 or type(force) is not bool:
+        raise ValueError("official_resource_options_invalid")
+    deadline = time.monotonic() + seconds if seconds else None
+    owned, _ = manager._owned_container_record(timeout=8)
+    if owned is None:
+        return {"instance": name, "skipped": "no_owned_runtime"}
+    if (owned.get("State") or {}).get("Running") is not True:
+        return {"instance": name, "skipped": "stopped"}
+    before = _official_resource_binding(manager, owned)
+    if _official_resource_pending(manager, owned, include_profile=resource_policy):
+        return {"instance": name, "ok": True, "native_runtime": True,
+                "skipped": "native_transaction_pending", "deferred": True}
+    if broker is None:
+        broker = Broker(manager, lambda *_args: None,
+                        config={"expected_container_id": owned["Id"], "command_timeout": seconds})
+
+    def unchanged(active):
+        current, _ = active._owned_container_record(timeout=8)
+        if current is None or _official_resource_binding(active, current) != before:
+            raise ValueError("official_resource_binding_changed")
+        if broker.container_id != before["container_id"]:
+            raise ValueError("official_resource_binding_changed")
+        return current
+
+    def read(active, args, maximum=1024 * 1024):
+        result = broker.native_display_exec(active, args, deadline=deadline, check=True)
+        if len(result.stdout) > maximum:
+            raise ValueError("official_resource_readback_oversized")
+        return result.stdout.decode("utf-8", errors="strict").strip()
+
+    def metrics(text, kind):
+        pattern = r"(\d+)x(\d+)" if kind == "size" else r"(\d+)"
+        values = {}
+        for line in text.splitlines():
+            match = re.fullmatch(r"(Physical|Override) " + kind + r":\s*" + pattern + r"\s*", line)
+            if match is None or match[1] in values:
+                raise ValueError("official_resource_display_ambiguous")
+            values[match[1]] = tuple(map(int, match.groups()[1:]))
+        if "Physical" not in values:
+            raise ValueError("official_resource_display_unavailable")
+        selected = values.get("Override", values["Physical"])
+        if any(value <= 0 for value in selected):
+            raise ValueError("official_resource_display_invalid")
+        return selected
+
+    with broker.owned_manager(deadline=deadline) as active:
+        current = unchanged(active)
+        if _official_resource_pending(active, current, include_profile=resource_policy):
+            return {"instance": name, "ok": True, "native_runtime": True,
+                    "skipped": "native_transaction_pending", "deferred": True}
+        host_vm = {"ok": True, "changed": False, "skipped": "read_only_frame_rate_verification"}
+        if resource_policy:
+            from qa_host_memory import ensure_guest_guard
+            host_vm = ensure_guest_guard(active, before["container_id"])
+            if not isinstance(host_vm, dict) or host_vm.get("ok") is not True:
+                raise ValueError("official_resource_host_vm_unproven")
+        unchanged(active)
+        if seconds:
+            from xenoid.util import command_timeout
+            budget = command_timeout(max(0.001, deadline - time.monotonic()))
+        else:
+            budget = nullcontext()
+        # status() is observational and in-process. The CLI acquires a second
+        # process lock and cannot be invoked while this transaction owns EX.
+        with budget:
+            status = active.status()
+        if not isinstance(status, dict):
+            raise ValueError("official_resource_status_unproven")
+        runtime = status.get("runtimeIdentity") or {}
+        if not isinstance(runtime, dict):
+            raise ValueError("official_resource_status_unproven")
+        if (status.get("ok") is not True or status.get("running") is not True
+                or status.get("containerContractMatches") is not True
+                or status.get("recommendedAction") != "no-op" or status.get("driftReasons")
+                or status.get("pendingJournalPhase") or status.get("migrationPending")
+                or runtime.get("instanceId") != before["instance_id"]
+                or runtime.get("containerId") != before["container_id"]
+                or runtime.get("imageId") != before["image_id"]):
+            raise ValueError("official_resource_status_unproven")
+        unchanged(active)
+        profile_path = "/data/local/tmp/xenoid-profile/effective.json"
+        profile_text = read(active, ["cat", profile_path])
+        profile = json.loads(profile_text)
+        geometry = validate_display_geometry(profile)
+        size = metrics(read(active, ["wm", "size"], 8192), "size")
+        density = metrics(read(active, ["wm", "density"], 8192), "density")[0]
+        if size != (geometry["width"], geometry["height"]) or density != geometry["density_dpi"]:
+            raise ValueError("official_resource_display_profile_mismatch")
+        latency = read(active, ["dumpsys", "SurfaceFlinger", "--latency"], 256 * 1024).splitlines()
+        if not latency or not latency[0].isdigit() or abs(int(latency[0]) - 1_000_000_000 // 60) > 1:
+            raise ValueError("official_resource_refresh_mismatch")
+        if read(active, ["cat", profile_path]) != profile_text:
+            raise ValueError("official_resource_profile_changed")
+        unchanged(active)
+
+    unsupported = {}
+    for key in ("render_fps", "scale", "explicit_size"):
+        if config.get(key) is not None:
+            unsupported[key] = config[key]
+    for key, actual in (("fps", 60), ("dpi", density), ("min_side", min(size)), ("memory_reserve_mib", 0)):
+        if config.get(key) is not None and config[key] != actual:
+            unsupported[key] = config[key]
+    return {"instance": name, "ok": True, "native_runtime": True,
+            "changed": host_vm.get("changed") is True, "restarted": False,
+            "resource_policy_changed": False, "legacy_policy_applied": False,
+            "unsupported_legacy_fields": unsupported, "host_vm": host_vm,
+            "identity": {key: before[key] for key in ("instance_id", "resource_tag")},
+            "effective": {**before["configuration"], "size": list(size), "dpi": density,
+                          "render_fps": None, "period_ns": int(latency[0]),
+                          "presentation_cadence_measured": False,
+                          "profile_sha256": hashlib.sha256(json.dumps(profile, sort_keys=True,
+                              separators=(",", ":"), allow_nan=False).encode()).hexdigest()},
+            "display": {"fps": 60, "render_fps": None, "changed": False, "restarted": False,
+                        "container_id": before["container_id"], "native": True},
+            "metrics": {"size": list(size), "density": density, "changed": False, "preserved": True},
+            "memory_headroom": {"ok": True, "skipped": "official_native_limits_preserved"}}
+
+
+def official_frame_rate(broker, fps, timeout=None):
+    """Preserve verified native modes instead of binding a legacy composer."""
+    import time
+    if fps is not None and (type(fps) is not int or fps not in (0, 60)):
+        raise ValueError("official_dynamic_frame_rate_unsupported")
+    seconds = broker.config.get("command_timeout", 0) if timeout is None else timeout
+    if type(seconds) is not int or seconds < 0:
+        raise ValueError("official_resource_options_invalid")
+    deadline = time.monotonic() + seconds if seconds else None
+    with broker.owned_manager(deadline=deadline) as manager:
+        result = _official_resources_verified(manager.context.instance_name, {"timeout": seconds}, manager,
+                                             force=True, broker=broker, resource_policy=False)
+    if result.get("deferred") is True or result.get("ok") is not True:
+        raise ValueError("official_frame_rate_native_runtime_pending")
+    return {**result["display"], "requested_fps": fps, "native_runtime": True,
+            "period_ns": result["effective"]["period_ns"]}
 
 
 def _official_status(name):
