@@ -1,6 +1,7 @@
 """Deterministic archives and actual shell dispatch; no network or activation."""
 import hashlib,importlib.util,io,json,os,subprocess,tarfile,tempfile,unittest
 from pathlib import Path
+from legacy_entrypoints import legacy_entrypoint
 from unittest.mock import patch
 ROOT=Path(__file__).resolve().parents[1];D=ROOT/'addons/rootfs-graphics/functional-controller-default';H=ROOT/'addons/rootfs-graphics/functional-default'
 def load(name,path):
@@ -42,7 +43,7 @@ class Tests(unittest.TestCase):
   self.assertEqual(B.sha(expected),'29f26ba98b612203fc3d7f2f3429f7cb28bca3e103461588fe762c091f9414e5')
   roots=dispatch.selected_successor() or {'install.sh':expected,'install-controller.sh':controller}
   for name in ('install.sh','install-controller.sh'):
-   self.assertEqual((ROOT/name).read_bytes(),roots[name])
+   self.assertEqual(legacy_entrypoint(name).read_bytes(),roots[name])
   self.assertLess(roots['install.sh'].index(b'--controller'),roots['install.sh'].index(b'# Complete source128'))
  def test_selected_host_and_held_central_compose_in_both_orders_without_activation(self):
   host,_,code=HOST.candidate();host.update(runtimeQualified=True,defaultActivation=True,qualification={'fixtureOnlyNotLive':'metadata composition, not runtime proof'})
@@ -110,13 +111,13 @@ pathlib.Path(args[args.index("-o")+1]).write_bytes(pathlib.Path(os.environ["CONT
   curl.chmod(0o755)
   return {**os.environ,'PATH':str(bin)+os.pathsep+os.environ['PATH'],
           'EXPECTED_CONTROLLER_URL':dispatch.entry_url(successor,controller=True),
-          'CONTROLLER_FILE':str(ROOT/'install-controller.sh')}
+          'CONTROLLER_FILE':str(legacy_entrypoint('install-controller.sh'))}
  def test_actual_main_and_stdin_controller_help_dispatch_without_host_or_network(self):
   with tempfile.TemporaryDirectory()as tmp:
    successor=dispatch.selected_successor() is not None
    expected=b'Install the successor controller reader' if successor else b'Normal central controller install/update'
    env=self.tools(Path(tmp),successor)
-   a=subprocess.run(['bash',str(ROOT/'install.sh'),'--controller','--help'],capture_output=True,env=env,check=False);self.assertEqual(a.returncode,0,a.stderr);self.assertIn(expected,a.stdout);self.assertNotIn(b'Normal install: pinned',a.stdout)
-   b=subprocess.run(['bash','-s','--','--controller','--help'],input=(ROOT/'install.sh').read_bytes(),capture_output=True,env=env,check=False);self.assertEqual(b.returncode,0,b.stderr);self.assertEqual(a.stdout,b.stdout)
-   host=subprocess.run(['bash',str(ROOT/'install.sh'),'--help'],capture_output=True,env=env,check=False);self.assertEqual(host.returncode,0,host.stderr);self.assertIn(b'Normal install: pinned',host.stdout)
+   a=subprocess.run(['bash',str(legacy_entrypoint('install.sh')),'--controller','--help'],capture_output=True,env=env,check=False);self.assertEqual(a.returncode,0,a.stderr);self.assertIn(expected,a.stdout);self.assertNotIn(b'Normal install: pinned',a.stdout)
+   b=subprocess.run(['bash','-s','--','--controller','--help'],input=legacy_entrypoint('install.sh').read_bytes(),capture_output=True,env=env,check=False);self.assertEqual(b.returncode,0,b.stderr);self.assertEqual(a.stdout,b.stdout)
+   host=subprocess.run(['bash',str(legacy_entrypoint('install.sh')),'--help'],capture_output=True,env=env,check=False);self.assertEqual(host.returncode,0,host.stderr);self.assertIn(b'Normal install: pinned',host.stdout)
 if __name__=='__main__':unittest.main()

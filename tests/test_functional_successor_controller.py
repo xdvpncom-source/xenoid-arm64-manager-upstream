@@ -9,6 +9,7 @@ import io
 import json
 import os
 from pathlib import Path
+from legacy_entrypoints import legacy_entrypoint
 import sqlite3
 import subprocess
 import sys
@@ -139,7 +140,7 @@ class Tests(unittest.TestCase):
             active = N.outputs((N.ROOT / "release.json").read_bytes(), on_disk)
             for name in ("install-controller.sh", "install.sh"):
                 expected = checked_host_entry(active[name]) if name == "install.sh" else active[name]
-                self.assertEqual(expected, (prior.ROOT / name).read_bytes())
+                self.assertEqual(expected, legacy_entrypoint(name).read_bytes())
 
     def test_local_controller_dispatch_and_invalid_flags_no_network(self):
         root = self.assets

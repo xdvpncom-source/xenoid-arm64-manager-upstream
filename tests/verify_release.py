@@ -1,55 +1,75 @@
-"""Check the installer integrity pins against the source-only release bundle."""
-import hashlib
+"""Verify active official pins; --legacy separately verifies the frozen release."""
+import argparse
+import json
 from pathlib import Path
 import re
+import runpy
+import subprocess
+import sys
+import tempfile
 
-root = Path(__file__).resolve().parents[1]
-source = (root / "install.sh").read_text()
-pins = {"fleet_sha256": "xenoid-fleet", "toolchain_sha256": "install-toolchain.sh",
-        "loader_layout_sha256": "scripts/repair-merged-lib64.py",
-        "daemon_patch_sha256": "patches/standalone-manifest.patch",
-        "keymint_patch_sha256": "patches/keymint-paths.patch",
-        "protection_patch_sha256": "patches/shared-protection-inspect.patch",
-        "proxy_acceptance_patch_sha256": "patches/proxy-live-acceptance.patch",
-        "proxy_routing_patch_sha256": "patches/proxy-domain-routing.patch",
-        "proxy_cleanup_patch_sha256": "patches/proxy-namespaced-cleanup.patch",
-        "host_vm_patch_sha256": "patches/host-vm-isolation.patch",
-        "proxy_upgrader_sha256": "scripts/upgrade-proxy-control.py",
-        "qa_manifest_sha256": "qa/manifest.sha256", "qa_installer_sha256": "install-qa-addon.sh",
-        "native_manifest_sha256": "nativebundle/manifest.json", "native_applier_sha256": "nativebundle/apply.py",
-        "native_artifacts_sha256": "nativebundle/artifacts.json",
-        "native_artifact_installer_sha256": "nativebundle/install_artifacts.py",
-        "fresh_config_sha256": "defaults/bluejay-linux-arm.json",
-        "control_adapter_sha256": "control/panel_device_create.py"}
-for name, filename in pins.items():
-    expected = re.search(r"^" + name + r"=([0-9a-f]{64})$", source, re.M)
-    assert expected, name + " is not pinned"
-    actual = hashlib.sha256((root / filename).read_bytes()).hexdigest()
-    assert actual == expected[1], filename + " does not match its installer pin"
-version = re.search(r'^VERSION = "([^\"]+)"$', (root / "xenoid-fleet").read_text(), re.M)[1]
-assert "release=" + version + "\n" in source
-installer = (root / "install-qa-addon.sh").read_text()
-installed = re.search(r"^for qa_file in (.+); do$", installer, re.M)[1].split()
-manifest_rows = [line.split(maxsplit=1) for line in (root / "qa/manifest.sha256").read_text().splitlines()]
-manifest_paths = [row[1].strip() for row in manifest_rows]
-assert len(manifest_paths) == len(set(manifest_paths)), "Duplicate QA manifest paths"
-required = {"script_host.py", "script_runtime.py", "shared_policy.py", "qa_lifecycle.py", "qa_graphics.py",
-            "qa_vpn_probe.py", "qa_input_ready.py", "qa_ui_reader.py", "qa_google_reset.py", "qa_ui_preferences.py", "qa_fresh6a.py",
-            "qa_control_routes.py", "qa_resource_runtime.py", "qa_host_memory.py", "identity_reservations.py"}
-assert required <= set(installed), "Required QA host module is not installed"
-assert installed.index("qa_control_routes.py") < installed.index("qa_resource_runtime.py"), "Control-route dependency installs after resource runtime"
-assert installed.index("identity_reservations.py") < installed.index("script_host.py"), "Identity reservation dependency installs after worker"
-assert all(installed.index(name) < installed.index("script_host.py") for name in required - {"script_host.py"}), "Host dependency installs after entrypoint"
-for filename in installed:
-    assert "qa/" + filename in manifest_paths, filename + " has no integrity pin"
-    assert (root / "qa" / filename).is_file(), filename + " is missing from release"
-for digest, filename in manifest_rows:
-    assert hashlib.sha256((root / filename).read_bytes()).hexdigest() == digest, filename + " QA contents do not match its pin"
-assert "qa/default-bluejay-policy.json" in manifest_paths, "Fresh profile policy has no integrity pin"
-assert "qa/restore-device-region.py" in manifest_paths, "Native region rollback has no integrity pin"
-import importlib.util
-spec = importlib.util.spec_from_file_location("release_native_bundle", root / "nativebundle/apply.py")
-native = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(native)
-native.load_bundle(root / "nativebundle", hashlib.sha256((root / "nativebundle/manifest.json").read_bytes()).hexdigest())
-print("Release integrity pins match " + version)
+ROOT = Path(__file__).resolve().parents[1]
+COMMIT = '0a76ed95c3555cce945873b9591fba7e3ea2eb36'
+BASE = 'redroid/redroid@sha256:b51bde9cef80f7bd7581148192f2b2f4d41f23c6344cfe88eceeb8ddd67490ee'
+TAG = 'redroid/redroid:15.0.0_64only-latest'
+
+
+def require(condition, reason):
+    if not condition:
+        raise RuntimeError(reason)
+
+
+def verify_current():
+    required = ('install.sh', 'install-controller.sh', 'install-toolchain.sh',
+                'xenoid-fleet', 'scripts/upstream-run.py', 'scripts/package-upstream-build.py',
+                'control/upstream_lifecycle.py', 'control/install_upstream_panel.py',
+                'control/upstream_panel.py')
+    for name in required:
+        path = ROOT/name
+        require(path.is_file() and not path.is_symlink(), 'Missing current release file: '+name)
+    source = (ROOT/'install.sh').read_text()
+    for name, value in {'revision': COMMIT, 'repository': 'https://github.com/Umiade/xenoid.git',
+                        'base_image': BASE, 'base_tag': TAG}.items():
+        matches = re.findall(r'^readonly '+name+r'=(\S+)$', source, re.M)
+        require(matches == [value], 'Current installer pin differs: '+name)
+    runner = runpy.run_path(str(ROOT/'scripts/upstream-run.py'))
+    lifecycle = runpy.run_path(str(ROOT/'control/upstream_lifecycle.py'))
+    package = runpy.run_path(str(ROOT/'scripts/package-upstream-build.py'))
+    require(runner['COMMIT'] == lifecycle['COMMIT'] == package['COMMIT'] == COMMIT,
+            'Current runtime/adapter/archive source pins diverge')
+    require(runner['BASE_IMAGE'] == lifecycle['BASE_IMAGE'] == BASE
+            and runner['BASE_TAG'] == lifecycle['IMAGE_TAG'] == TAG,
+            'Current runtime/adapter image pins diverge')
+    descriptor = runner['official_descriptor']()
+    with tempfile.TemporaryDirectory() as temporary:
+        path = Path(temporary)/'official-upstream.json'
+        path.write_text(json.dumps(descriptor))
+        path.chmod(0o600)
+        require(lifecycle['load_descriptor'](path) == descriptor,
+                'Current installer descriptor is rejected by the lifecycle adapter')
+    toolchain = (ROOT/'install-toolchain.sh').read_text()
+    for name, value in {'sdk_ndk': '27.2.12479018', 'gradle_version': '8.7',
+                        'gradle_sha': '544c35d6bd849ae8a5ed0bcea39ba677dc40f49df7d1835561582da2009b961d'}.items():
+        require(re.findall(r'^readonly '+name+r'=(\S+)$', toolchain, re.M) == [value],
+                'Current build-tool pin differs: '+name)
+    require('control/install_upstream_panel.py' in (ROOT/'install-controller.sh').read_text(),
+            'Current controller entry does not dispatch the current panel installer')
+    print('Current official source, image, descriptor and build-tool pins match '+COMMIT)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--legacy', action='store_true',
+                        help='Run the exact historical verifier on its immutable fixture tree')
+    args = parser.parse_args()
+    if args.legacy:
+        from legacy_entrypoints import COMMIT as legacy_commit, legacy_root
+        checker = legacy_root()/'tests/verify_release.py'
+        print('Checking historical release integrity at '+legacy_commit, flush=True)
+        return subprocess.run([sys.executable, '-IB', str(checker)], check=False).returncode
+    verify_current()
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

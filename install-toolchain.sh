@@ -13,6 +13,8 @@ readonly sdk_cli_sha=4e4c464f145a7512b57d088ac6c278c03c9eea610886b35a5e0804e74ee
 readonly rustup_archive_url=https://static.rust-lang.org/rustup/archive/1.29.0/aarch64-unknown-linux-gnu/rustup-init
 readonly rustup_archive_sha=9732d6c5e2a098d3521fca8145d826ae0aaa067ef2385ead08e6feac88fa5792
 readonly cargo_ndk_release=4.1.2
+readonly gradle_version=8.7
+readonly gradle_sha=544c35d6bd849ae8a5ed0bcea39ba677dc40f49df7d1835561582da2009b961d
 readonly amd64_library_dir=/usr/x86_64-linux-gnu/lib
 
 die() { printf 'xenoid toolchain: %s\n' "$*" >&2; exit 1; }
@@ -27,6 +29,7 @@ if [[ $# -eq 1 && ( $1 == --help || $1 == -h ) ]]; then
 fi
 [[ $# -eq 1 && $1 =~ ^/[a-zA-Z0-9._/-]+$ ]] || die 'pass an absolute toolchain directory'
 [[ $(id -u) == 0 ]] || die 'run as root'
+[[ ${HOME:-} == /root ]] || die 'use sudo -H with the normal root HOME'
 [[ $(uname -s) == Linux && $(dpkg --print-architecture) == arm64 ]] || die 'requires Ubuntu ARM64'
 # shellcheck source=/dev/null
 . /etc/os-release
@@ -68,16 +71,38 @@ if [[ $reuse_rust == 1 ]]; then
   cargo_root=${CARGO_HOME:-$HOME/.cargo}
   rustup_root=${RUSTUP_HOME:-$HOME/.rustup}
 else
-  cargo_root=$prefix/cargo
-  rustup_root=$prefix/rustup
+  # Official KeyMint remaps the actual HOME out of Rust source paths. Keep
+  # genuine Cargo/Rustup data beneath that HOME, rather than a product prefix.
+  cargo_root=/root/.cache/rust-build/round2/cargo
+  rustup_root=/root/.cache/rust-build/round2/rustup
 fi
 for absolute_path in "$sdk_root" "$cargo_root" "$rustup_root"; do
   [[ $absolute_path =~ ^/[a-zA-Z0-9._/-]+$ && $absolute_path != / ]] || die 'tool roots must be absolute paths without shell metacharacters'
+  [[ ! -L $absolute_path ]] || die 'tool roots must not be symlinks'
+  if [[ -e $absolute_path ]]; then
+    [[ -d $absolute_path && $(stat -c '%u:%g' "$absolute_path") == 0:0 ]] || die 'tool roots must be root-owned directories'
+    tool_mode=$(stat -c '%a' "$absolute_path")
+    (( (8#$tool_mode & 8#022) == 0 )) || die 'tool roots must not be group/world writable'
+  fi
 done
 
 export JAVA_HOME=$java_root ANDROID_HOME=$sdk_root ANDROID_SDK_ROOT=$sdk_root
 export CARGO_HOME=$cargo_root RUSTUP_HOME=$rustup_root
-export PATH="$JAVA_HOME/bin:$CARGO_HOME/bin:$PATH"
+readonly gradle_root=/opt/gradle/gradle-$gradle_version
+readonly host_tmp=/root/.cache/build-tmp
+for private_dir in /root/.cache /root/.cache/rust-build /root/.cache/rust-build/round2 "$host_tmp"; do
+  [[ ! -L $private_dir ]] || die 'private build directories must not be symlinks'
+  if [[ -e $private_dir ]]; then
+    [[ -d $private_dir && $(stat -c '%u:%g' "$private_dir") == 0:0 ]] || die 'unsafe private build directory'
+    private_mode=$(stat -c '%a' "$private_dir")
+    (( (8#$private_mode & 8#022) == 0 )) || die 'unsafe private build directory mode'
+  else
+    install -d -o root -g root -m 0700 "$private_dir"
+  fi
+done
+[[ $(stat -c '%u:%g:%a' "$host_tmp") == 0:0:700 ]] || die 'build TMPDIR must be root-owned mode 0700'
+export TMPDIR=$host_tmp
+export PATH="$CARGO_HOME/bin:$JAVA_HOME/bin:$sdk_root/cmdline-tools/latest/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/snap/bin"
 
 fetch_verified() {
   local url=$1 expected=$2 destination=$3 actual
@@ -265,23 +290,43 @@ install_rust() {
   rust_ready && cargo_ndk_ready || die 'Rust toolchain verification failed'
 }
 
+install_gradle() {
+  if [[ ! -e $gradle_root ]]; then
+    note 'Installing the checksum-pinned Gradle 8.7 distribution'
+    fetch_verified "https://downloads.gradle.org/distributions/gradle-$gradle_version-bin.zip" "$gradle_sha" "$scratch/gradle.zip"
+    [[ ! -L /opt/gradle ]] || die 'Gradle parent must be a real directory'
+    if [[ -e /opt/gradle ]]; then
+      [[ -d /opt/gradle && $(stat -c '%u:%g:%a' /opt/gradle) == 0:0:755 ]] || die 'existing Gradle parent retained'
+    else
+      install -d -o root -g root -m 0755 /opt/gradle
+    fi
+    unzip -q "$scratch/gradle.zip" -d "$scratch/gradle"
+    [[ -x $scratch/gradle/gradle-$gradle_version/bin/gradle ]] || die 'invalid Gradle distribution'
+    mv -T -- "$scratch/gradle/gradle-$gradle_version" "$gradle_root"
+  fi
+  [[ -d $gradle_root && ! -L $gradle_root ]] || die 'unsafe Gradle installation'
+  "$gradle_root/bin/gradle" --no-daemon --version | grep -Fx "Gradle $gradle_version" >/dev/null || die 'Gradle verification failed'
+  if [[ -e /usr/local/bin/gradle || -L /usr/local/bin/gradle ]]; then
+    [[ -L /usr/local/bin/gradle && $(readlink -f /usr/local/bin/gradle) == "$gradle_root/bin/gradle" ]] || die 'existing Gradle launcher retained'
+  else
+    ln -s "$gradle_root/bin/gradle" /usr/local/bin/gradle
+  fi
+}
+
 ensure_amd64_compatibility
 install_android_sdk
 install_rust
+install_gradle
 
-# Write only fixed assignments and prepend each path once on repeated sourcing.
-install -d -o root -g root -m 0700 "$prefix/tmp"
+# Write fixed canonical assignments; the clean runner never inherits caller PATH.
 env_tmp=$(mktemp "$prefix/.env.sh.XXXXXXXX")
 {
   printf "export JAVA_HOME='%s'\nexport ANDROID_HOME='%s'\nexport ANDROID_SDK_ROOT='%s'\n" "$java_root" "$sdk_root" "$sdk_root"
   printf "export CARGO_HOME='%s'\nexport RUSTUP_HOME='%s'\n" "$cargo_root" "$rustup_root"
-  # Xenoid's host-path redactor needs a prefix distinct from Android's /data/local/tmp.
-  printf "export TEMP='%s'\n" "$prefix/tmp"
-  printf '%s\n' 'if [ -n "${TMPDIR:-}" ] && [ "$(realpath -m -- "$TMPDIR")" = /tmp ]; then unset TMPDIR; fi'
-  printf '%s\n' 'for xenoid_path in "$ANDROID_HOME/cmdline-tools/latest/bin" "$CARGO_HOME/bin" "$JAVA_HOME/bin"; do' \
-    '  case ":$PATH:" in' '    *":$xenoid_path:"*) ;;' '    *) PATH="$xenoid_path${PATH:+:$PATH}" ;;' '  esac' 'done' \
-    'unset xenoid_path' 'export PATH'
+  # A private, real host TMPDIR keeps host path redaction distinct from guest /tmp.
+  printf "export TMPDIR='%s'\n" "$host_tmp"
+  printf "export PATH='%s'\n" "$PATH"
 } >"$env_tmp"
 chmod 0644 "$env_tmp"
 mv -fT -- "$env_tmp" "$prefix/env.sh"
-note 'Android and Rust toolchains verified'
+note 'Android, Rust and Gradle toolchains verified'

@@ -1,0 +1,159 @@
+"""Offline panel dispatch, installer and binding contracts for official hosts."""
+import io
+import json
+from pathlib import Path
+import runpy
+import sys
+import tarfile
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+def module(name):
+    return SimpleNamespace(**runpy.run_path(str(ROOT/name)))
+bridge = module("control/install_upstream_panel.py")
+profile = module("scripts/upstream-run.py").official_descriptor()
+with patch.dict(sys.modules, {"remote": SimpleNamespace(RemoteError=RuntimeError)}):
+    panel = module("control/upstream_panel.py")
+
+
+def result(payload, code=0):
+    return SimpleNamespace(stdout=payload if isinstance(payload, bytes) else json.dumps(payload).encode(),
+                           code=code)
+
+
+class BindingTests(unittest.TestCase):
+    def setUp(self):
+        self.log, self.jobs, self.ssh = Mock(), Mock(), Mock()
+        self.ssh.root.return_value = result(profile)
+        self.host = {"id": 5, "devices": []}
+        self.row = dict(id=2, instance_id="abc", resource_tag="123", status="running", container_id="f"*64)
+        self.receipt = dict(schema="dev.xenoid.research-app/v1", action="install",
+                            ok=True, packageName="org.example.app", sha256="a"*64, sizeBytes=123, apkCount=1)
+        self.expected = {"sha256": "a"*64, "size": 123}
+
+    def dispatch(self, action, ids, **params):
+        return panel.dispatch(self.jobs, self.host, self.ssh, action, ids, params, self.log)
+
+    def test_exact_runtime(self):
+        self.assertTrue(panel.official(self.ssh))
+        for key in ("cpus", "memory_mb", "base_image", "source_commit", "source_repository", "archetype"):
+            self.ssh.root.return_value = result({**profile, key: "unknown"})
+            with self.assertRaises(RuntimeError):
+                panel.official(self.ssh)
+
+    def test_legacy_and_partial_install(self):
+        self.ssh.root.return_value = result(b"legacy")
+        self.assertFalse(self.dispatch("start", [5]))
+        self.ssh.root.return_value = result(b"", 2)
+        with self.assertRaises(RuntimeError):
+            self.dispatch("start", [5])
+        self.jobs._fleet.assert_not_called()
+
+    def test_install_missing_only(self):
+        self.jobs._inventory.return_value = [{"id": 2}]
+        self.assertTrue(self.dispatch("install", [], count=3))
+        self.assertEqual(self.jobs._fleet.call_args.args[1], ["create", "1,3"])
+        self.jobs._install.assert_not_called()
+
+    def test_install_guard_existing_inventory(self):
+        self.ssh.root.return_value = result(b"legacy")
+        self.jobs._present.return_value = False
+        self.host["devices"].append(self.row)
+        with self.assertRaises(RuntimeError):
+            self.dispatch("install", [], count=3)
+
+    def test_start_and_delete(self):
+        self.assertTrue(self.dispatch("start", [1, 2]))
+        self.assertEqual(self.jobs._fleet.call_args.args[1], ["run", "1,2", "--", "up"])
+        self.assertTrue(self.dispatch("delete", [2], dry_run=True))
+        self.assertEqual(self.jobs._fleet.call_args.args[1], ["delete", "2", "--dry-run"])
+
+    def test_apk_job_selects_official_installer(self):
+        self.assertTrue(self.dispatch("apk_install", [2]))
+        self.assertTrue(self.jobs._install_apk.call_args.kwargs["official_runtime"])
+
+    def test_legacy_policy_on_official_host(self):
+        with self.assertRaises(RuntimeError):
+            self.dispatch("qa_graphics", [1])
+        self.jobs._fleet.assert_not_called()
+
+    def deploy(self, rows, sha="a"*64):
+        self.ssh.root.side_effect = [result(self.receipt), result(b"package:/data/app/abc/base.apk\n"),
+                                     result((sha+"  /data/app/abc/base.apk\n").encode())]
+        return panel.install_apk(self.ssh, 2, self.row, "/tmp/test.apk", self.expected, Mock(side_effect=rows))
+
+    def test_apk_real_readback(self):
+        self.assertEqual(self.deploy([[self.row], [self.row]]), (self.receipt, True))
+        self.assertEqual(self.ssh.root.call_count, 3)
+
+    def test_apk_rejects_replaced_or_duplicate_runtime(self):
+        for rows in ([[self.row], [dict(self.row, container_id="a"*64)]], [[self.row, self.row]], [[]]):
+            with self.assertRaises(RuntimeError):
+                self.deploy(rows)
+
+    def test_apk_rejects_wrong_disk_bytes(self):
+        with self.assertRaises(RuntimeError):
+            self.deploy([[self.row]], "b"*64)
+
+    def test_apk_rejects_wrong_receipt(self):
+        self.receipt["sizeBytes"] += 1
+        with self.assertRaises(RuntimeError):
+            self.deploy([[self.row]])
+        self.assertEqual(self.ssh.root.call_count, 1)
+
+
+class Installer(unittest.TestCase):
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.root = Path(d.name)
+        jobs = ("class Jobs:\n" + bridge.OPERATE + "        pass\n" + bridge.APKMETHOD +
+                '        self._transfer_apk(ssh, host["id"], {device_id: current[device_id] for device_id in eligible}, parameters, log)\n' +
+                bridge.TRANSFER + "        if True:\n" + bridge.OLD)
+        (self.root/"jobs.py").write_text(jobs)
+        (self.root/"preview_remote.py").write_text("def main():\n" + bridge.WORKERS + "\n        pass\n")
+        (self.root/"preview_capture.py").write_text(bridge.EDGE + "\n    pass\n")
+
+    def snapshot(self):
+        return {p.name:p.read_bytes() for p in self.root.iterdir() if p.is_file()}
+
+    def test_dry_run_apply_and_rollback(self):
+        old = self.snapshot()
+        bridge.apply(self.root, check=True)
+        self.assertEqual(old, self.snapshot())
+        bridge.apply(self.root)
+        after = self.snapshot()
+        self.assertIn(b"official_runtime=official_runtime", after["jobs.py"])
+        self.assertIn(b"max_edge=320", after["preview_remote.py"])
+        bridge.apply(self.root)
+        self.assertEqual(after, self.snapshot())
+        bridge.apply(self.root, rollback=True)
+        self.assertEqual(old, self.snapshot())
+
+    def test_unknown_revision_and_drift_do_not_overwrite(self):
+        (self.root/"jobs.py").write_text("pass\n")
+        with self.assertRaises(ValueError):
+            bridge.apply(self.root)
+        self.assertFalse((self.root/bridge.BACKUP).exists())
+
+    def test_rollback_protects_later_edits(self):
+        bridge.apply(self.root)
+        (self.root/"jobs.py").write_text("# later update\n")
+        with self.assertRaises(ValueError):
+            bridge.apply(self.root, rollback=True)
+        self.assertEqual((self.root/"jobs.py").read_text(), "# later update\n")
+
+    def test_clean_host_package(self):
+        data = bridge.archive()
+        self.assertEqual(data, bridge.archive())
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
+            self.assertEqual(archive.getnames(), list(bridge.HOST))
+            self.assertTrue(all(x.isfile() and x.uid == 0 for x in archive))
+            self.assertLess(len(data), 16*1024*1024)
+
+
+if __name__ == "__main__":
+    unittest.main()

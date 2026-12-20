@@ -1,5 +1,6 @@
 import importlib.util,os,subprocess,tempfile,unittest
 from pathlib import Path
+from legacy_entrypoints import legacy_entrypoint
 from unittest.mock import patch
 P=Path(__file__).resolve().parents[1]/'scripts/repair-merged-lib64.py';s=importlib.util.spec_from_file_location('repair',P);m=importlib.util.module_from_spec(s);s.loader.exec_module(m)
 class Layout(unittest.TestCase):
@@ -34,13 +35,13 @@ class Layout(unittest.TestCase):
    with self.assertRaisesRegex(RuntimeError,'readback'):m.apply_layout(self.root,self.owner,False)
   self.assertEqual(m.identity(self.root/'lib64'),old);self.assertFalse((self.root/'lib64').is_symlink());self.assertFalse((self.root/'usr/lib64').exists())
  def test_installer_repairs_before_apt_and_toolchain_never_creates_real_lib64(self):
-  root=P.parents[1];installer=(root/'install.sh').read_text();tool=(root/'install-toolchain.sh').read_text()
+  root=P.parents[1];installer=legacy_entrypoint('install.sh').read_text();tool=legacy_entrypoint('install-toolchain.sh').read_text()
   self.assertLess(installer.index('python3 "$loader_helper" --execute'),installer.index('apt-get update'))
   block=tool[tool.index('ensure_amd64_compatibility()'):tool.index('sdk_ready()')]
   self.assertLess(block.index('python3 "$layout_helper" --execute'),block.index('apt-get '))
   self.assertNotIn('install -d -m 0755 /lib64',tool)
  def package_call(self,pending,args,clear=True):
-  source=(P.parents[1]/'install.sh').read_text();body=source[source.index('install_packages() {'):source.index("\nprintf 'Preparing Ubuntu build dependencies")]
+  source=legacy_entrypoint('install.sh').read_text();body=source[source.index('install_packages() {'):source.index("\nprintf 'Preparing Ubuntu build dependencies")]
   calls=self.root/'apt-calls';done=self.root/'configured'
   code='''set -euo pipefail
 apt_ready=0

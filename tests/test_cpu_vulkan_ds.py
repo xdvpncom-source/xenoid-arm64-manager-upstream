@@ -7,6 +7,7 @@ import contextlib
 import json
 import os
 from pathlib import Path
+from legacy_entrypoints import legacy_entrypoint
 import shutil
 import types
 import unittest
@@ -74,7 +75,7 @@ class Contract(unittest.TestCase):
         self.assertEqual(entry, script)
         self.assertEqual(new.split(b'# Complete source128 before')[0], previous.split(b'# Complete source128 before')[0])
         self.assertEqual(new.split(b'release=v0.1.54')[1], previous.split(b'release=v0.1.54')[1])
-        for path in (root / 'install.sh', directory / 'entry.sh'):
+        for path in (legacy_entrypoint('install.sh'), directory / 'entry.sh'):
             subprocess.run(['bash', '-n', str(path)], check=True)
             result = subprocess.run(['bash', str(path), '--help'], capture_output=True, check=True)
             self.assertIn(b'--rollback-ds-default', result.stdout)

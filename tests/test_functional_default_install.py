@@ -8,6 +8,7 @@ import io
 import json
 import os
 from pathlib import Path
+from legacy_entrypoints import legacy_entrypoint
 import subprocess
 import sys
 import tarfile
@@ -205,8 +206,8 @@ class Tests(unittest.TestCase):
   self.assertEqual(I.sha(legacy),'29f26ba98b612203fc3d7f2f3429f7cb28bca3e103461588fe762c091f9414e5')
   expected=selected_successor() or {'install.sh':legacy,'install-controller.sh':held_central_entry}
   for name in ('install.sh','install-controller.sh'):
-   self.assertEqual((ROOT/name).read_bytes(),expected[name])
-  result=subprocess.run(['bash',str(ROOT/'install.sh'),'--help'],capture_output=True,check=False)
+   self.assertEqual(legacy_entrypoint(name).read_bytes(),expected[name])
+  result=subprocess.run(['bash',str(legacy_entrypoint('install.sh')),'--help'],capture_output=True,check=False)
   self.assertEqual(result.returncode,0,result.stderr);self.assertIn(b'source128',result.stdout)
   with tempfile.TemporaryDirectory()as tmp:
    output=Path(tmp).resolve()/'candidate';result=B.write_candidate(output)
@@ -237,7 +238,7 @@ sys.exit(42)
    fake.chmod(0o755)
    env={**os.environ,'PATH':str(Path(tmp))+os.pathsep+os.environ['PATH'],
         'EXPECTED_HOST_URL':entry_url(selected_successor() is not None)}
-   result=subprocess.run(['bash','-s'],input=(ROOT/'install.sh').read_bytes(),capture_output=True,env=env,check=False)
+   result=subprocess.run(['bash','-s'],input=legacy_entrypoint('install.sh').read_bytes(),capture_output=True,env=env,check=False)
    self.assertEqual(result.returncode,42,result.stderr);self.assertIn(b'CURL_STDIN_FALLBACK_REACHED',result.stderr)
    self.assertNotIn(b'unbound',result.stderr)
  def test_preservation_reuses_exact_original_readers_and_never_touches_stopped_guests(self):

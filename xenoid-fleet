@@ -59,6 +59,29 @@ class FleetError(Exception):
     pass
 
 
+def official_support():
+    """An installed official runner requires its matching descriptor."""
+    descriptor = INSTALL_ROOT / "official-upstream.json"
+    installed_runner = INSTALL_ROOT / "upstream-run.py"
+    mode = os.environ.get("XENOID_FLEET_CORE", "auto")
+    if mode not in {"auto", "official", "legacy"}:
+        raise FleetError("XENOID_FLEET_CORE must be auto, official or legacy")
+    official_installation = os.path.lexists(descriptor) or os.path.lexists(installed_runner)
+    if mode == "legacy" and official_installation:
+        raise FleetError("An official-only installation cannot load the legacy lifecycle")
+    if mode == "legacy" or mode == "auto" and not official_installation:
+        return None
+    helper = INSTALL_ROOT / "control" / "upstream_lifecycle.py"
+    if not helper.is_file():
+        raise FleetError("The official lifecycle adapter is not installed")
+    module = runpy.run_path(str(helper))
+    try:
+        profile = module["load_descriptor"](descriptor)
+    except (OSError, ValueError) as error:
+        raise FleetError(f"Official upstream descriptor is required: {error}") from error
+    return module, profile
+
+
 def capacity_report(*, memory_total_bytes=None, cpu_count=None, swap_total_bytes=None,
                     memory_reserve_mib=None, cpu_reserve=1, meminfo_path=Path("/proc/meminfo")):
     """Plan fresh-device capacity from host resources without changing anything."""
@@ -533,9 +556,18 @@ class Upstream:
         executable = self.root / "xenoid"
         if not executable.is_file() or not os.access(executable, os.X_OK):
             raise FleetError(f"Xenoid launcher is unavailable at {executable}")
+        official = official_support()
+        self.official = official is not None
         self.prefix = [str(executable)]
         toolchain = INSTALL_ROOT / "toolchain" / "env.sh"
-        if toolchain.is_file():
+        if self.official:
+            runner = INSTALL_ROOT / "upstream-run.py"
+            if not runner.is_file():
+                runner = INSTALL_ROOT / "scripts" / "upstream-run.py"
+            if not runner.is_file():
+                raise FleetError("The official clean CLI runner is not installed")
+            self.prefix = [sys.executable, "-IB", str(runner), "run"]
+        elif toolchain.is_file():
             self.prefix = ["bash", "-e", "-c", 'source "$1"; shift; exec "$@"',
                            "xenoid-fleet", str(toolchain), *self.prefix]
         self.environment = dict(os.environ, XENOID_PROJECT=str(self.root))
@@ -550,7 +582,7 @@ class Upstream:
         argv.extend(arguments)
         with contextlib.ExitStack() as resources:
             environment = self.environment
-            if (arguments[0] in {"up", "runtime-build-image"}
+            if (not self.official and arguments[0] in {"up", "runtime-build-image"}
                     and not environment.get("BUILDX_CONFIG") and not environment.get("BUILDX_BUILDER")):
                 # A fresh Buildx client ID isolates canonical build contexts from stale source snapshots.
                 config = resources.enter_context(tempfile.TemporaryDirectory(prefix="xenoid-fleet-buildx-"))
@@ -861,8 +893,11 @@ def run_devices(upstream: Upstream, ids: list[str], command: list[str]) -> int:
 
 
 def execute(args: argparse.Namespace, command: list[str]) -> int:
+    official = official_support()
     if args.action == "capacity":
         report = capacity_report(memory_reserve_mib=args.memory_reserve_mib, cpu_reserve=args.cpu_reserve)
+        if official is not None:
+            report = official[0]["capacity"](report)
         if args.json:
             print(json.dumps(report, sort_keys=True))
         else:
@@ -870,6 +905,10 @@ def execute(args: argparse.Namespace, command: list[str]) -> int:
             print(f"Host reserve: {report['reserve']['cpu_count']} CPU, {report['reserve']['memory_bytes']} bytes RAM")
             print(f"Swap capacity sufficient: {str(report['swap_capacity_ok']).lower()}")
         return 0
+    if official is not None:
+        module, profile = official
+        return module["execute"](args, command, Upstream(), profile, ids=device_ids,
+                                 lock=device_lock, error=FleetError, validate=validate_run_command)
     if args.action == "graphics":
         helper = INSTALL_ROOT / "panel-scripts" / "qa_graphics.py"
         if not helper.is_file():
@@ -900,6 +939,15 @@ def execute(args: argparse.Namespace, command: list[str]) -> int:
             raise FleetError("QA resource addon is not installed")
         return subprocess.run([sys.executable, str(helper), "--configure"], check=False).returncode
     upstream = Upstream()
+    if args.action in {"health", "start", "stop", "screenshot", "adb"}:
+        translated = ["doctor", "--require-runtime"] if args.action == "health" else [
+            "up" if args.action == "start" else args.action]
+        if args.action == "screenshot":
+            translated.extend(("--out", args.out, "--max-size", str(args.max_size),
+                               "--format", args.image_format, "--quality", str(args.quality)))
+        elif args.action == "adb":
+            translated.extend(args.adb_args)
+        return run_devices(upstream, selection(upstream, args.ids), translated)
     if args.action == "list":
         return list_devices(upstream, as_json=args.json)
     ids = device_ids(args.ids) if args.action == "create" else selection(upstream, args.ids)
@@ -951,7 +999,9 @@ def execute(args: argparse.Namespace, command: list[str]) -> int:
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     parser = argparse.ArgumentParser(prog="xenoid-fleet", description=__doc__)
-    parser.add_argument("--version", action="version", version=f"%(prog)s {VERSION}")
+    installed_official = (INSTALL_ROOT / "official-upstream.json").is_file()
+    version = "v1.0.0" if installed_official else VERSION
+    parser.add_argument("--version", action="version", version=f"%(prog)s {version}")
     commands = parser.add_subparsers(dest="action", required=True)
     graphics = commands.add_parser("graphics", help="manage the independent QA reported renderer name")
     graphics_commands = graphics.add_subparsers(dest="graphics_action", required=True)
@@ -964,6 +1014,18 @@ def main(argv: list[str] | None = None) -> int:
         item.add_argument("--pending-only", action="store_true")
     listing = commands.add_parser("list", help="list registered numeric devices and their status")
     listing.add_argument("--json", action="store_true")
+    for action in ("health", "start", "stop"):
+        item = commands.add_parser(action, help=f"{action} selected runtime(s) through the native CLI")
+        item.add_argument("ids", metavar="ID|CSV|all")
+    shot = commands.add_parser("screenshot", help="capture one runtime through its authenticated CLI")
+    shot.add_argument("ids", metavar="ID")
+    shot.add_argument("--out", required=True)
+    shot.add_argument("--max-size", type=int, default=320 if installed_official else 1080)
+    shot.add_argument("--format", dest="image_format", choices=("png", "jpeg"), default="png")
+    shot.add_argument("--quality", type=int, default=85)
+    adb = commands.add_parser("adb", help="run device-scoped native ADB QA")
+    adb.add_argument("ids", metavar="ID")
+    adb.add_argument("adb_args", nargs=argparse.REMAINDER)
     capacity = commands.add_parser("capacity", help="read host capacity for fresh 1-CPU/2-GiB devices")
     capacity.add_argument("--json", action="store_true")
     capacity.add_argument("--memory-reserve-mib", type=int, help="explicit host reserve, at least 1024 MiB; default 1024 MiB")
@@ -972,7 +1034,7 @@ def main(argv: list[str] | None = None) -> int:
     create.add_argument("ids", metavar="ID[,ID...]")
     create.add_argument("profile", nargs="?", metavar="PROFILE")
     create.add_argument("--no-google-services", action="store_true")
-    create.add_argument("--if-missing", action="store_true", help="create missing IDs and converge existing matching Bluejay instances")
+    create.add_argument("--if-missing", action="store_true", help="create missing IDs and converge existing matching instances")
     delete = commands.add_parser("delete", help="preview or permanently delete selected devices")
     delete.add_argument("ids", metavar="ID|CSV|all")
     confirm = delete.add_mutually_exclusive_group()

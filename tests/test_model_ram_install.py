@@ -1,5 +1,6 @@
 """Verify the standalone installer without changing any system path."""
 from pathlib import Path
+from legacy_entrypoints import legacy_entrypoint
 import os
 import runpy
 import tempfile
@@ -21,7 +22,7 @@ class ModelRamInstall(unittest.TestCase):
         self.source = ADDON / self.target.name
 
     def apply(self, action):
-        return MANAGE(action, self.source, self.target, ROOT / "xenoid-fleet", os.getuid())
+        return MANAGE(action, self.source, self.target, legacy_entrypoint('xenoid-fleet'), os.getuid())
 
     def test_round_trip(self):
         self.assertFalse(self.apply("check")["installed"])

@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from legacy_entrypoints import legacy_entrypoint
 import runpy
 import subprocess
 import types
@@ -38,11 +39,11 @@ class Installer(TestCase):
         result = load(FOLDER / 'build.py').build()
         self.assertEqual(result, (FOLDER / 'entry.sh').read_bytes())
         self.assertLess(len(result), 1048576)
-        root = (ROOT / 'install.sh').read_text()
+        root = legacy_entrypoint('install.sh').read_text()
         self.assertIn("entry_sha='" + sha(result) + "'", root)
         self.assertIn('entry_relative=addons/rootfs-graphics/mesa-yuv/defaults/entry.sh', root)
         self.assertIn('main/addons/rootfs-graphics/mesa-yuv/defaults/entry.sh', root)
-        for script in [ROOT / 'install.sh', FOLDER / 'entry.sh']:
+        for script in [legacy_entrypoint('install.sh'), FOLDER / 'entry.sh']:
             subprocess.run(['bash', '-n', str(script)], check=True)
             out = subprocess.check_output(['bash', str(script), '--help'])
             for mode in entry.MODES:

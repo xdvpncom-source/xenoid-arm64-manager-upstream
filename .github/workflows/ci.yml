@@ -9,10 +9,14 @@ jobs:
       PYTHONDONTWRITEBYTECODE: '1'
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Historical entrypoint fixtures are exported from this repository.
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m unittest discover -s tests -v
+      - name: Discover all active tests and frozen historical entrypoint checks
+        run: python -m unittest discover -s tests -v
       - run: python -m unittest discover -s nativebundle/tests -v
       - run: python -m unittest discover -s addons/loop-recovery -v
       - run: cd addons/loop-recovery && sha256sum --check SHA256SUMS
@@ -24,6 +28,16 @@ jobs:
       - run: python -m unittest discover -s addons/proxy-capacity/status -v
       - run: python -IB addons/proxy-capacity/native/test_update.py
       - run: python -OIB addons/proxy-capacity/native/test_update.py
-      - run: bash -n install.sh install-qa-addon.sh install-toolchain.sh deploy/xenoid-qa-zram native/xenoid-hwcomposer/build.sh addons/host-log-retention/install.sh addons/proxy-bootstrap-route/install.sh
+      - name: Check shell syntax on each entry point
+        run: |
+          for file in install.sh install-controller.sh install-qa-addon.sh install-toolchain.sh deploy/xenoid-qa-zram native/xenoid-hwcomposer/build.sh addons/host-log-retention/install.sh addons/proxy-bootstrap-route/install.sh
+          do
+            bash -n "$file"
+          done
+      - name: Build standalone installer
+        run: bash install-controller.sh --release-archive "$RUNNER_TEMP/manager.tar.gz"
       - run: sha256sum --check qa/manifest.sha256
-      - run: python tests/verify_release.py
+      - name: Verify active official release pins
+        run: python tests/verify_release.py
+      - name: Verify historical release pins at 4d6e804
+        run: python tests/verify_release.py --legacy

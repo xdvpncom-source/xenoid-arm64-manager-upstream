@@ -3,6 +3,7 @@ import hashlib
 import importlib.util
 import json
 from pathlib import Path
+from legacy_entrypoints import legacy_entrypoint
 import tempfile
 import types
 import unittest
@@ -37,7 +38,7 @@ class Hook(unittest.TestCase):
         self.assertEqual(manifest['candidate']['sdk'], host.SDK)
         self.assertEqual(manifest['candidate']['workerSha256'], host.WORKER)
         self.assertEqual(manifest['candidate']['sourceFiles'], 128)
-        self.assertIn("entry_sha='" + host.PINS['entry.sh'] + "'", (ROOT / 'install.sh').read_text())
+        self.assertIn("entry_sha='" + host.PINS['entry.sh'] + "'", legacy_entrypoint('install.sh').read_text())
         entry = DIR.parent / 'rootfs-graphics/mesa-yuv/defaults/entry.sh'
         self.assertEqual(host.sha(entry.read_bytes()), host.PINS['entry.sh'])
         self.assertEqual(builder.pack(), self.data)

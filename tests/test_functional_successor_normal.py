@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+from legacy_entrypoints import legacy_entrypoint
 import subprocess
 import sys
 import tarfile
@@ -115,7 +116,7 @@ class Tests(unittest.TestCase):
             active = B.outputs(on_disk, (B.ROOT.parent / "normal-controller/release.json").read_bytes())
             self.assertEqual((B.ROOT / "normal-entry.sh").read_bytes(),
                              active["xenoid-functional-successor-install.sh"])
-            self.assertEqual((B.ADDON.parents[1] / "install.sh").read_bytes(), checked_host_entry(active["install.sh"]))
+            self.assertEqual(legacy_entrypoint('install.sh').read_bytes(), checked_host_entry(active["install.sh"]))
         self.assertIn(N.sha(entry).encode(), gate)
         for raw in (entry, gate):
             subprocess.run(["bash", "-n"], input=raw, check=True)
