@@ -139,6 +139,19 @@ class CompatibilityGuard(unittest.TestCase):
         return self.guard.source_state(self.root, self.manifest, self.guard.GENERATED,
                                        allow_previous=True)
 
+    def parent_git(self, *args):
+        return subprocess.check_output(['/usr/bin/git', '-C', str(self.folder), *args],
+                                       stderr=subprocess.PIPE)
+
+    def initialize_parent_repository(self):
+        self.parent_git('init', '-q')
+        self.parent_git('config', 'user.name', 'Local QA')
+        self.parent_git('config', 'user.email', 'qa@example.invalid')
+        (self.folder / 'parent.txt').write_bytes(b'unrelated parent source\n')
+        self.parent_git('add', 'parent.txt')
+        self.parent_git('commit', '-qm', 'parent checkout')
+        return self.parent_git('status', '--porcelain=v1', '-z')
+
     def test_pristine_source_and_exact_applied_source(self):
         self.assertEqual(self.check(), {'state': 'stock', 'compatibility_sha256': None,
                                       'generated_changed': False})
@@ -149,6 +162,52 @@ class CompatibilityGuard(unittest.TestCase):
         self.assertEqual((self.root / 'new-helper.txt').read_bytes(), b'helper source\n')
         self.assertEqual(self.git('diff', '--cached', '--name-only'), b'')
         self.assertEqual(self.guard.apply(self.root), actual)
+
+    def test_stock_apply_inside_parent_repository_preserves_exact_stage_and_parent(self):
+        parent_status = self.initialize_parent_repository()
+        result = self.guard.apply(self.root)
+        self.assertEqual(result, self.check())
+        self.assertEqual(result['state'], 'compat')
+        self.assertEqual((self.root / 'native.txt').read_bytes(), self.updated)
+        self.assertEqual((self.root / 'new-helper.txt').read_bytes(), b'helper source\n')
+        self.assertEqual(self.parent_git('status', '--porcelain=v1', '-z'), parent_status)
+        self.assertEqual(self.parent_git('diff', '--cached', '--name-only'), b'')
+        self.assertEqual(self.git('diff', '--cached', '--name-only'), b'')
+        self.assertEqual((self.folder / 'parent.txt').read_bytes(), b'unrelated parent source\n')
+
+    def test_predecessor_apply_inside_parent_repository_keeps_native_and_parent_indexes(self):
+        self.previous_release_fixture(preboot=True)
+        parent_status = self.initialize_parent_repository()
+        self.assertEqual(self.migration_state()['compatibility_sha256'], self.guard.PREBOOT_MANIFEST_SHA256)
+        result = self.guard.apply(self.root)
+        self.assertEqual(result, self.check())
+        self.assertEqual(result['state'], 'compat')
+        for name, data in self.previous_bytes.items():
+            self.assertEqual((self.root / name).read_bytes(), data)
+        self.assertEqual((self.root / 'protection.txt').read_bytes(), self.additions['protection.txt'][1])
+        self.assertEqual(self.parent_git('status', '--porcelain=v1', '-z'), parent_status)
+        self.assertEqual(self.parent_git('diff', '--cached', '--name-only'), b'')
+        self.assertEqual(self.git('diff', '--cached', '--name-only'), b'')
+
+    def test_inherited_git_discovery_and_configuration_cannot_redirect_native_apply(self):
+        parent_status = self.initialize_parent_repository()
+        injected_config = self.folder / 'attacker-git-config'
+        injected_config.write_text('[core]\n\tbare = true\n')
+        fake_index = self.folder / 'attacker-index'
+        inherited = {'GIT_DIR': str(self.folder / '.git'), 'GIT_WORK_TREE': str(self.folder),
+                     'GIT_INDEX_FILE': str(fake_index), 'GIT_CEILING_DIRECTORIES': '/',
+                     'GIT_OBJECT_DIRECTORY': str(self.folder / 'missing-objects'),
+                     'GIT_CONFIG_COUNT': '1', 'GIT_CONFIG_KEY_0': 'core.bare',
+                     'GIT_CONFIG_VALUE_0': 'true', 'GIT_CONFIG_GLOBAL': str(injected_config),
+                     'GIT_CONFIG_NOSYSTEM': '0'}
+        injected_status = self.parent_git('status', '--porcelain=v1', '-z')
+        with patch.dict(os.environ, inherited):
+            self.assertEqual(self.guard.apply(self.root)['state'], 'compat')
+            self.assertEqual(self.check()['state'], 'compat')
+        self.assertFalse(fake_index.exists())
+        self.assertEqual(self.parent_git('status', '--porcelain=v1', '-z'), injected_status)
+        injected_config.unlink()
+        self.assertEqual(self.parent_git('status', '--porcelain=v1', '-z'), parent_status)
 
     def test_restrictive_caller_umask_preserves_approved_file_modes(self):
         previous = os.umask(0o077)

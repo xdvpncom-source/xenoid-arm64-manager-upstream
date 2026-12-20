@@ -108,7 +108,11 @@ def load_manifest(manifest_path=None, patch_path=None):
 
 def git(root, *args, check=True):
     env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
-    env.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL='/dev/null')
+    # A native checkout can itself live inside a manager Git checkout in CI.
+    # Its sibling patch stage must remain a standalone directory. The trusted
+    # ceiling preserves discovery at root while excluding any parent worktree.
+    env.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL='/dev/null',
+               GIT_CEILING_DIRECTORIES=str(Path(root).absolute().parent))
     result = subprocess.run(['/usr/bin/git', '--no-optional-locks', '-C', str(root),
                              '-c', 'core.fsmonitor=false', *args], env=env,
                             stdin=subprocess.DEVNULL, capture_output=True, timeout=30,
