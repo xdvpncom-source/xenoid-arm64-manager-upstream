@@ -8,6 +8,7 @@ from remote import RemoteError
 LAUNCHER = "/usr/local/bin/xenoid-fleet"
 GRAPHICS_SHA256 = "311aef17df2d13d20d8a1edb5155b3f1caa6565d7206e6fb0c288cf56d8eaefb"
 RESERVATIONS_SHA256 = "dbb5349342a3a886bfe4528c565f1f210195815961f13b2d1a301bd8a95d3f8e"
+PREFERENCES_SHA256 = "f5c7ec37663677b021c0b7d77c4014f4b2c916fd1b2b2d389d783b7f7d89dd1b"
 SPEC_PIN = "e6e3980c8d91179b0c10fcb3caf6f9629d531e1d7100b81c7eced5f6b7ddad6f"
 MARKER = "/opt/xenoid-fleet/official-upstream.json"
 PIN = "0a76ed95c3555cce945873b9591fba7e3ea2eb36"
@@ -97,6 +98,12 @@ def automation_files(ssh, files):
     worker = worker.replace("cli._write_up_progress = lambda _event: None",
                             "cli._write_up_progress = lambda _event, **_options: None")
     compile(worker, "script_host.py", "exec")
+    preferences = files.get("qa_ui_preferences.py", "")
+    if hashlib.sha256(preferences.encode()).hexdigest() != PREFERENCES_SHA256:
+        raise RemoteError("Unsupported panel preferences helper. Check the controller version.")
+    preferences = preferences.replace("_OVERLAY_NOTICES = {\n",
+                                      '_OVERLAY_NOTICES = {\n    "kernel_telemetry", "telemetry",\n', 1)
+    compile(preferences, "qa_ui_preferences.py", "exec")
     # On a fresh stock guest, net.hostname may be empty and Android can
     # withhold its Bluetooth address. Only the iteration-start hook differs.
     # Inventory, profile changes, reservations and recovery keep the full
@@ -114,7 +121,7 @@ def automation_files(ssh, files):
     adapted = reservations[:start] + hook + profile
     compile(adapted, "identity_reservations.py", "exec")
     return {**files, "qa_graphics.py": candidate, "identity_reservations.py": adapted,
-            "script_host.py": worker}
+            "script_host.py": worker, "qa_ui_preferences.py": preferences}
 
 
 def dispatch(jobs, host, ssh, action, ids, parameters, log):

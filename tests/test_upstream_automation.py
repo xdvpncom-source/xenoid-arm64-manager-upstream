@@ -19,7 +19,8 @@ profile = runpy.run_path(str(ROOT/"scripts/upstream-run.py"))["official_descript
 class TestAutomation(unittest.TestCase):
     def setUp(self):
         self.payload = {name:(ROOT/"qa"/name).read_text() for name in
-                        ["script_host.py", "script_runtime.py", "qa_graphics.py", "identity_reservations.py"]}
+                        ["script_host.py", "script_runtime.py", "qa_graphics.py", "identity_reservations.py",
+                         "qa_ui_preferences.py"]}
         self.ssh = Mock()
         self.ssh.root.return_value = SimpleNamespace(stdout=json.dumps(profile).encode(), code=0)
         self.staged = panel.automation_files(self.ssh, self.payload)
@@ -82,6 +83,53 @@ class TestAutomation(unittest.TestCase):
     def test_reject_unknown_identity_helper(self):
         with self.assertRaisesRegex(RuntimeError, "identity helper"):
             panel.automation_files(self.ssh, {**self.payload,"identity_reservations.py":"different"})
+
+    def test_preferences_adaptation_changes_only_known_native_notices(self):
+        original = self.payload["qa_ui_preferences.py"]
+        adapted = self.staged["qa_ui_preferences.py"]
+        self.assertEqual(adapted.replace('    "kernel_telemetry", "telemetry",\n', '', 1), original)
+        before, after = {}, {}
+        exec(compile(original, "qa_ui_preferences.py", "exec"), before)
+        exec(compile(adapted, "qa_ui_preferences.py", "exec"), after)
+        self.assertEqual(after["_OVERLAY_NOTICES"] - before["_OVERLAY_NOTICES"],
+                         {"kernel_telemetry", "telemetry"})
+        self.assertFalse(before["_OVERLAY_NOTICES"] - after["_OVERLAY_NOTICES"])
+
+    def test_preferences_accepts_complete_official_notice_prefix(self):
+        preferences = {}
+        exec(compile(self.staged["qa_ui_preferences.py"], "qa_ui_preferences.py", "exec"), preferences)
+        notices = (
+            "cpu_sysfs", "cpuinfo", "kernel_telemetry", "random_sysctls", "version", "cmdline",
+            "kernel_proc_misc", "kernel_hardening_sysctls", "proc_identity_tables", "storage_proc",
+            "block_sysfs", "kallsyms_tracing", "virtualization_texts", "kernel_device_tables", "devicetree",
+            "dmi_hypervisor", "build_props", "extra_build_props", "telemetry", "framebuffer",
+            "backlight_leds", "usb_identity", "input_devices", "network_identity")
+        snapshot = {
+            "schema": preferences["SNAPSHOT_SCHEMA"], "user_id": 0,
+            "values": {"locales": ["en-US"], "timezone": "Asia/Singapore",
+                       "font_scale": 1.0, "night_mode": 1},
+            "settings": {"system": {"system_locales": "en-US", "font_scale": "1.0",
+                                    "time_12_24": None, "date_format": None},
+                         "global": {"auto_time_zone": "1", "xenoid_qa_ui_preferences_v1": None}},
+            "properties": {"locale": "en-US", "timezone": "Asia/Singapore"}}
+        answer = {"ok": True, "snapshot": snapshot}
+        prefix = "".join(name + "=ok\n" for name in notices)
+        parsed = preferences["_helper_reply"]((prefix + json.dumps(answer)).encode())
+        self.assertEqual(parsed, answer)
+        self.assertEqual(preferences["_snapshot"](parsed["snapshot"]), snapshot)
+        invalid_prefixes = (
+            prefix.replace("kernel_telemetry=ok\n", "kernel_telemetry=fail\n", 1),
+            prefix.replace("\ntelemetry=ok\n", "\ntelemetry=fail\n", 1),
+            prefix + "unknown_notice=ok\n", prefix + "telemetry=ok\n")
+        for invalid in invalid_prefixes:
+            with self.subTest(prefix=invalid):
+                with self.assertRaisesRegex(preferences["PreferencesPending"],
+                                            "ui_preferences_helper_response_invalid"):
+                    preferences["_helper_reply"]((invalid + json.dumps(answer)).encode())
+
+    def test_reject_unknown_preferences_helper(self):
+        with self.assertRaisesRegex(RuntimeError, "preferences helper"):
+            panel.automation_files(self.ssh, {**self.payload, "qa_ui_preferences.py": "different"})
 
     def test_process_change_between_status_and_launch(self):
         helper = self.managed()
