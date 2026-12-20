@@ -5,6 +5,7 @@ upstream ArtifactBuilder and its original validators, with no custom catalog.
 """
 import contextlib
 from dataclasses import dataclass
+import functools
 import hashlib
 import importlib.util
 import io
@@ -23,6 +24,10 @@ ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('package_upstream_build', ROOT/'scripts/package-upstream-build.py')
 package = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(package)
+spec = importlib.util.spec_from_file_location(
+    'package_fixture_compatibility', ROOT/'scripts/upstream-compatibility.py')
+compatibility = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(compatibility)
 
 
 @dataclass(frozen=True)
@@ -124,6 +129,24 @@ class UpstreamBuildPackageTests(unittest.TestCase):
         commit = self.git('rev-parse', 'HEAD').strip()
         self.addCleanup(patch.stopall)
         patch.object(package, 'COMMIT', commit).start()
+        # Use the real source guard with this disposable repository's commit
+        # and manifest. Production keeps its independent release pins.
+        ignore = (self.root/'.gitignore').read_bytes()
+        fixture_patch = (b'diff --git a/.gitignore b/.gitignore\n'
+                         b'--- a/.gitignore\n+++ b/.gitignore\n'
+                         b'@@ -1,2 +1,3 @@\n .xenoid/\n native/\n+# fixture compatibility\n')
+        manifest = {'schema': compatibility.SCHEMA, 'base_commit': commit,
+                    'patch_sha256': package.digest(fixture_patch),
+                    'files': [{'path': '.gitignore', 'before': package.digest(ignore),
+                               'after': package.digest(ignore+b'# fixture compatibility\n'),
+                               'mode': '0644'}]}
+        manifest_path = self.private_file('fixture-compatibility.json', package.canonical(manifest))
+        patch_path = self.private_file('fixture-compatibility.patch', fixture_patch)
+        patch.object(compatibility, 'BASE_COMMIT', commit).start()
+        patch.object(compatibility, 'MANIFEST_SHA256', package.digest(manifest_path.read_bytes())).start()
+        patch.object(compatibility, 'release_paths', return_value=(manifest_path, patch_path)).start()
+        patch.object(package, 'source_fence', side_effect=functools.partial(
+            compatibility.verify_source, generated_output=package.GENERATED)).start()
         patch.object(package, 'load_upstream', return_value=SimpleNamespace(
             ArtifactBuilder=SDK, ALL_TARGETS=SDK.names)).start()
         SDK.tool, SDK.imported, SDK.published = 'tool-v1', 0, 0
@@ -238,6 +261,21 @@ class UpstreamBuildPackageTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'source_changed'):
             package.consume(self.root, self.archive, pin, install=True)
         self.assertEqual(SDK.published, 0)
+
+    def test_staged_source_edit_refused_before_import(self):
+        pin = self.create()
+        (self.root/'source.txt').write_text('staged modified source\n')
+        self.git('add', 'source.txt')
+        with self.assertRaisesRegex(RuntimeError, 'source_index'):
+            package.consume(self.root, self.archive, pin, install=True)
+        self.assertEqual((SDK.imported, SDK.published), (0, 0))
+
+    def test_changed_generated_output_still_requires_an_owning_record(self):
+        records = {name: self.builder._load_record(name, validate_objects=True)
+                   for name in SDK.names}
+        with self.assertRaisesRegex(RuntimeError, 'generated_output_unowned'):
+            package.generated_fence(self.root, {'generated_changed': True}, records)
+        self.assertEqual((SDK.imported, SDK.published), (0, 0))
 
     def test_nondeterministic_same_input_output_conflict_refused(self):
         pin = self.create()
