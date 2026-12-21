@@ -1,8 +1,8 @@
 """CLI compatibility for the official, unmodified Xenoid runtime.
 
-This adapter never imports native backend internals or edits runtime state.
 Upstream CLI exit codes, authenticated transports and readiness checks remain
-its authority. Older manager installations keep their existing dispatch path.
+authoritative. Managed starts provision Android's ephemeral TUN device only
+after convergence. Older installations keep their existing dispatch path.
 """
 from __future__ import annotations
 
@@ -11,7 +11,9 @@ import math
 import os
 from pathlib import Path
 import re
+import runpy
 import stat
+import subprocess
 import sys
 
 SCHEMA = 'dev.xenoid.fleet.official-upstream/v1'
@@ -176,6 +178,18 @@ class Lifecycle:
         return {**ready, 'status': after, 'eco': {'animation_scales': {
             key: 0 for key in ANIMATION_SETTINGS}, 'changed': changed, 'verified': True}}
 
+    def _up(self, number):
+        self.document(['up'], number)
+        ready = self.ready(number)
+        # Docker recreates /dev on each boot. Never provision from health/list.
+        try:
+            ensure = runpy.run_path(str(Path(__file__).with_name('android_tun.py')))['ensure']
+            tun = ensure(number, ready['status'])
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+            reason = str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
+            raise self.error(f'Android /dev/tun provisioning failed ({reason})') from exc
+        return self.eco_animations(number, {**ready, 'androidTun': tun})
+
     def create(self, number, *, no_google=False):
         rows = self.registry()
         if number not in rows:
@@ -188,13 +202,11 @@ class Lifecycle:
             if number not in self.registry():
                 raise self.error('Official initialization did not publish the expected instance')
         self.check_profile(number, no_google=no_google)
-        self.document(['up'], number)
-        return self.eco_animations(number, self.ready(number))
+        return self._up(number)
 
     def start(self, number):
         self.check_profile(number)
-        self.document(['up'], number)
-        return self.eco_animations(number, self.ready(number))
+        return self._up(number)
 
     def stop(self, number):
         result, _ = self.document(['stop'], number)

@@ -253,6 +253,7 @@ class Installer(unittest.TestCase):
 
     def test_clean_host_package(self):
         self.assertIn("control/upstream_regeneration.py", bridge.RELEASE)
+        self.assertIn("control/android_tun.py", bridge.HOST)
         data = bridge.archive()
         self.assertEqual(data, bridge.archive())
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
