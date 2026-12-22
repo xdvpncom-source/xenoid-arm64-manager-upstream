@@ -13,6 +13,8 @@ from unittest.mock import Mock, call, patch
 CORE = Path(sys.argv.pop(1)).resolve()
 sys.path.insert(0, str(CORE / "src"))
 from xenoid.backend.proxy import ProxyMixin
+from xenoid.backend.observe import _active_proxy_matches
+from xenoid.proxy_controller import ProxyController
 
 SOURCE = CORE / "runtime" / "engine" / "xenoid-proxy-engine.py"
 SPEC = importlib.util.spec_from_file_location("proxy_underlay_engine", SOURCE)
@@ -248,6 +250,80 @@ class UpgradeTests(unittest.TestCase):
         manager._proxy_stop_agent.assert_not_called()
         self.assertEqual(manager._proxy_root_json.call_count, 3)
         manager._proxy_root_json.assert_called_with("quarantine", helper=self.helper, timeout=180)
+
+
+class CommittedProxyTests(unittest.TestCase):
+    def setUp(self):
+        self.epoch = "a" * 64
+        self.manager = Mock()
+        self.manager.context.instance_id = "instance"
+        self.manager.context.resource_tag = "tag"
+        self.client = Mock()
+        self.controller = ProxyController.__new__(ProxyController)
+        self.controller._context = self.manager.context
+        self.controller._manager = self.manager
+        self.controller._daemon = self.client
+        capabilities = {f"v{version}{kind}Proxy": kind != "Udp"
+                        for version in (4, 6) for kind in ("Dns", "Tcp", "Udp")}
+        self.host = dict(ok=True, instanceId="instance", resourceTag="tag", phase="active",
+                         structuralApplied=True, dataPlaneVerified=False,
+                         generation=1, runtimeEpoch=self.epoch, counters={"v6TcpEgress": 4})
+        self.manager.proxy_engine_status.return_value = self.host
+        self.boot = dict(ok=True, runtimeEpoch=self.epoch, components={"proxy": {"ok": True}})
+        self.client.bootstrap_status.return_value = self.boot
+        self.status = dict(
+            ok=True, stateReadable=True, enabled=True, configured=True, instanceId="instance",
+            runtimeEpoch=self.epoch, generation=1, checkId=1, udpAllowed=False,
+            ipv6Allowed=True, quarantined=False,
+            report=dict(checkId=1, generation=1, phase="active", dataPlaneVerified=True,
+                        structuralApplied=True, counters={"v6TcpEgress": 4}, capabilities=capabilities),
+            probe=dict(checkId=1, errorCode="", capabilities=capabilities.copy()))
+
+    def matches(self):
+        return _active_proxy_matches(self.manager, self.host, self.status, self.boot)
+
+    def confirm(self):
+        return self.controller._confirm_committed(self.status, 1, self.epoch)
+
+    def test_active_requires_consistent_daemon_and_engine_proof(self):
+        self.assertTrue(self.matches())
+        self.assertTrue(self.confirm()["ok"])
+        for item, key, value in (
+            (self.status, "quarantined", True), (self.status, "stateReadable", False),
+            (self.host, "phase", "quarantined"), (self.host, "structuralApplied", False),
+            (self.host, "resourceTag", "other"), (self.host, "instanceId", "other"),
+            (self.host, "generation", 2), (self.host, "runtimeEpoch", "b" * 64),
+            (self.host, "counters", {}), (self.status["probe"], "checkId", 2),
+            (self.status["report"], "dataPlaneVerified", False),
+            (self.status["probe"]["capabilities"], "v6TcpProxy", False),
+        ):
+            with self.subTest(key=key), patch.dict(item, {key: value}):
+                self.assertFalse(self.matches())
+
+    def fresh(self):
+        result = copy.deepcopy(self.status)
+        for field in (result, result["probe"], result["report"]):
+            field["checkId"] = 2
+        return result
+
+    @patch("xenoid.proxy_controller.wait_for_proxy_check")
+    def test_counter_reset_requires_fresh_probe_on_same_generation(self, wait):
+        reset = dict(self.host, counters={"v6TcpEgress": 0})
+        self.manager.proxy_engine_status.side_effect = [reset, self.host]
+        wait.return_value = self.fresh()
+        self.assertEqual(self.confirm()["checkId"], 2)
+        wait.assert_called_once_with(self.client)
+
+    @patch("xenoid.proxy_controller.wait_for_proxy_check")
+    def test_reset_cannot_disguise_a_replay_or_second_reset(self, wait):
+        self.host["counters"]["v6TcpEgress"] = 0
+        self.assertFalse(self.matches())
+        for result in (self.status, self.fresh(), dict(self.fresh(), generation=2),
+                       {"ok": False, "code": "probe_failed"}):
+            wait.reset_mock()
+            wait.return_value = result
+            self.assertFalse(self.confirm()["ok"])
+            wait.assert_called_once_with(self.client)
 
 
 if __name__ == "__main__":

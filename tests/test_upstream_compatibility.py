@@ -622,17 +622,20 @@ class BuildCompatibility(unittest.TestCase):
     def test_compatibility_diff_does_not_count_as_generated_binary(self):
         self.package.generated_fence(Path('/unused'), {'generated_changed': False}, {})
 
-    def test_exact_graphics_release_upgrades_only_as_a_complete_pair(self):
+    def test_exact_graphics_and_underlay_releases_upgrade_only_as_complete_sets(self):
         guard = load('proxy_predecessor', 'upstream-compatibility.py')
         current, _ = guard.load_manifest()
-        previous = json.loads(guard.GRAPHICS_MANIFEST_RAW)
-        actual = {row['path']: row['after'] for row in previous['files']}
-        additions = [r for r in current['files'] if r['path'] not in actual]
-        self.assertEqual({r['path'] for r in additions}, guard.PROXY_ADDITIONS)
-        actual.update({r['path']: r['before'] for r in additions})
-        self.assertEqual(guard.previous_files(current, actual)[1], guard.GRAPHICS_MANIFEST_SHA256)
-        for row in additions:
-            self.assertIsNone(guard.previous_files(current, {**actual, row['path']: row['after']}))
+        for raw, pin, paths in (
+                (guard.GRAPHICS_MANIFEST_RAW, guard.GRAPHICS_MANIFEST_SHA256, guard.PROXY_ADDITIONS),
+                (guard.UNDERLAY_MANIFEST_RAW, guard.UNDERLAY_MANIFEST_SHA256, guard.PROOF_ADDITIONS)):
+            previous = json.loads(raw)
+            actual = {row['path']: row['after'] for row in previous['files']}
+            additions = [r for r in current['files'] if r['path'] not in actual]
+            self.assertEqual({r['path'] for r in additions}, paths)
+            actual.update({r['path']: r['before'] for r in additions})
+            self.assertEqual(guard.previous_files(current, actual)[1], pin)
+            for row in additions:
+                self.assertIsNone(guard.previous_files(current, {**actual, row['path']: row['after']}))
 
     def test_stock_archive_schema_remains_supported(self):
         with tempfile.TemporaryDirectory() as name:

@@ -1507,3 +1507,119 @@ index ccd30c1b8725c8089f5729623a119443130651f1..2435907819b2b37dbd8852193769cbd8
 +                # successfully before it can replace the installed control.
                  staged = self._proxy_stage_control_bundle(expected_digest)
                  quarantined = self._proxy_root_json(
+diff --git a/src/xenoid/backend/observe.py b/src/xenoid/backend/observe.py
+index ea73cd2767363b7e4524edad11d62790067c3f1d..b2abf3acef78ee996769837997cca94d9441777e 100644
+--- a/src/xenoid/backend/observe.py
++++ b/src/xenoid/backend/observe.py
+@@ -34,6 +34,33 @@ from ._constants import (
+ )
+-
++
+-
++
++def _active_proxy_matches(manager, host, desired, bootstrap) -> bool:
++    """Verify an active link using the same evidence as final acceptance."""
++    from ..live_observe import LiveAcceptance, _Budget, _Checks
++
++    if not all(isinstance(item, Mapping) for item in (host, desired, bootstrap)):
++        return False
++    if (
++        host.get("phase") != "active"
++        or host.get("instanceId") != manager.context.instance_id
++        or host.get("resourceTag") != manager.context.resource_tag
++        or desired.get("instanceId") != manager.context.instance_id
++        or desired.get("enabled") is not True
++        or desired.get("configured") is not True
++        or bootstrap.get("ok") is not True
++        or not bootstrap.get("runtimeEpoch")
++        or not host.get("counters")
++    ):
++        return False
++    checks = _Checks()
++    LiveAcceptance(manager)._proxy_checks(
++        manager, {"proxyEngine": host},
++        {"proxyGeneration": desired.get("generation"), "runtimeEpoch": bootstrap["runtimeEpoch"]},
++        {}, {"proxy": desired, "bootstrap": bootstrap}, _Budget(None), checks,
++    )
++    return checks.first_failure() is None
++
++
+ class ObserveMixin:
+     def _observe_artifact_records(
+         self,
+@@ -838,8 +865,8 @@ class ObserveMixin:
+             if isinstance(proxy_engine, Mapping)
+             and proxy_engine.get("ok") is True
+             and (
+-                proxy_engine.get("dataPlaneVerified") is True
+-                or proxy_engine.get("phase") in {"off", "disabled"}
++                proxy_engine.get("phase") in {"off", "disabled"}
++                or _active_proxy_matches(self, proxy_engine, proxy_desired, bootstrap)
+             )
+             else "pending"
+             if isinstance(proxy_daemon, Mapping)
+diff --git a/src/xenoid/proxy_controller.py b/src/xenoid/proxy_controller.py
+index ef8666f9838cae6f16e808928c15a403d3562405..f763eabd1a743b8b792c837efb9de9d20171799e 100644
+--- a/src/xenoid/proxy_controller.py
++++ b/src/xenoid/proxy_controller.py
+@@ -322,6 +322,50 @@ class ProxyController:
+                 return _failure("agent_stale")
+             time.sleep(min(0.25, remaining))
+-
++
++    def _confirm_committed(
++        self, checked: dict[str, Any], generation: int, runtime_epoch: str,
++    ) -> dict[str, Any]:
++        """A candidate probe can predate the final install of its meter rules."""
++        from .backend.observe import _active_proxy_matches
++
++        for attempt in range(2):
++            if checked.get("ok") is not True:
++                return checked
++            if (
++                checked.get("generation") != generation
++                or checked.get("runtimeEpoch") != runtime_epoch
++                or not _completed_check(checked)
++            ):
++                return _failure("agent_stale")
++            host = self._manager_call("proxy_engine_status")
++            if host.get("ok") is not True:
++                return host
++            if _active_proxy_matches(self._manager, host, checked, self._daemon.bootstrap_status()):
++                return checked
++            # A commit can replace the chains and reset counters. Only refresh
++            # on that exact binding, and never accept the older check twice.
++            reported = checked["report"].get("counters")
++            live = host.get("counters")
++            if (
++                attempt or host.get("phase") != "active"
++                or host.get("instanceId") != self._context.instance_id
++                or host.get("resourceTag") != self._context.resource_tag
++                or host.get("generation") != generation
++                or host.get("runtimeEpoch") != runtime_epoch
++                or host.get("structuralApplied") is not True
++                or checked.get("quarantined") is not False
++                or not isinstance(reported, dict) or not isinstance(live, dict)
++                or reported.keys() != live.keys()
++                or not all(type(v) is int and v >= 0 for v in (*reported.values(), *live.values()))
++                or not any(live[k] < reported[k] for k in reported)
++            ):
++                break
++            previous = checked["checkId"]
++            checked = wait_for_proxy_check(self._daemon)
++            if checked.get("ok") is True and checked.get("checkId") == previous:
++                return _failure("agent_stale")
++        return _failure("data_plane_unverified")
++
+     def _converge(self, mutation: dict[str, Any], *, fresh_check: bool) -> dict[str, Any]:
+         if mutation.get("ok") is not True:
+             return mutation
+@@ -376,6 +420,8 @@ class ProxyController:
+                 )
+             else:
+                 checked = wait_for_proxy_check(self._daemon)
++            if checked.get("ok") is True and checked.get("enabled") is True:
++                checked = self._confirm_committed(checked, generation, runtime_epoch)
+             if checked.get("ok") is not True:
+                 self._manager_call("proxy_quarantine", generation)
+                 checked.setdefault("generation", generation)
