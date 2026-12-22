@@ -254,10 +254,12 @@ class Installer(unittest.TestCase):
     def test_clean_host_package(self):
         self.assertIn("control/upstream_regeneration.py", bridge.RELEASE)
         self.assertIn("control/android_tun.py", bridge.HOST)
+        self.assertIn("control/android_webview.py", bridge.HOST)
         data = bridge.archive()
         self.assertEqual(data, bridge.archive())
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
             self.assertEqual(archive.getnames(), list(bridge.HOST))
+            self.assertIn("control/android_webview.py", archive.getnames())
             self.assertTrue(all(x.isfile() and x.uid == 0 for x in archive))
             self.assertLess(len(data), 16*1024*1024)
 

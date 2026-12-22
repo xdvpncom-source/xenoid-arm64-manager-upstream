@@ -17,7 +17,7 @@ HOST = ('install.sh', 'install-toolchain.sh', 'scripts/repair-merged-lib64.py',
         'scripts/upstream-run.py', 'scripts/package-upstream-build.py',
         'scripts/upstream-compatibility.py', 'patches/regeneration-compat.json',
         'patches/regeneration-compat.patch',
-        'control/android_tun.py', 'control/upstream_lifecycle.py', 'xenoid-fleet')
+        'control/android_tun.py', 'control/android_webview.py', 'control/upstream_lifecycle.py', 'xenoid-fleet')
 RELEASE = HOST + ('install-controller.sh', 'control/install_upstream_panel.py',
                   'control/upstream_panel.py', 'control/upstream_worker.py',
                   'control/upstream_regeneration.py', 'README.md', 'LICENSE')

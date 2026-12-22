@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -83,6 +83,16 @@ class FakeCLI:
 def no_lock(_number):
     yield
 
+@contextlib.contextmanager
+def mock_provisioning(*, created=True, changed=True):
+    tun = Mock(return_value={'ok': True, 'ready': True, 'created': created})
+    webview = Mock(return_value={'ok': True, 'ready': True, 'changed': changed})
+    helpers = {'android_tun.py': tun, 'android_webview.py': webview}
+    def load_helper(path):
+        return {'ensure': helpers[Path(path).name]}
+    with patch.object(M.runpy, 'run_path', side_effect=load_helper):
+        yield tun, webview
+
 class DescriptorTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
@@ -115,8 +125,7 @@ class DescriptorTests(unittest.TestCase):
 class NativeContractTests(unittest.TestCase):
     def setUp(self):
         self.cli = FakeCLI();self.adapter = M.Lifecycle(self.cli, PROFILE)
-        self.tun = self.enterContext(patch.object(M.runpy, 'run_path')).return_value['ensure']
-        self.tun.return_value = {'ok': True, 'ready': True, 'created': True}
+        self.tun, self.webview = self.enterContext(mock_provisioning())
     def commands(self):return [args[1:] for _, args in self.cli.calls]
     def test_large_host_keeps_conservative_cpu_headroom(self):
         report = F.capacity_report(memory_total_bytes=512*1024**3, cpu_count=128, swap_total_bytes=128*1024**3)
@@ -127,7 +136,9 @@ class NativeContractTests(unittest.TestCase):
         result = self.adapter.create('1')
         self.assertTrue(result['ready'])
         self.tun.assert_called_once_with('1', self.cli.status)
+        self.webview.assert_called_once_with('1', self.cli.status)
         self.assertTrue(result['androidTun']['created'])
+        self.assertEqual(result['androidWebView'], self.webview.return_value)
         init = next(c for c in self.commands() if c[0] == 'init')
         self.assertEqual(init, ['init', '--archetype', 'pixel-6-pro-a15', '--backend', 'linux-docker',
                                '--gpu-mode', 'guest', '--cpus', '2', '--memory-mb', '2048',
@@ -155,11 +166,27 @@ class NativeContractTests(unittest.TestCase):
         self.assertNotIn('doctor', [c[0] for c in self.commands()])
         self.assertNotIn('adb', [c[0] for c in self.commands()])
         self.tun.assert_not_called()
+        self.webview.assert_not_called()
     def test_tun_conflict_fails_start_without_other_writes(self):
         self.tun.side_effect = RuntimeError('android_tun_node_conflict')
         with self.assertRaisesRegex(ValueError, 'android_tun_node_conflict'):
             self.adapter.run('1', ['up'])
         self.tun.assert_called_once_with('1', self.cli.status)
+        self.webview.assert_not_called()
+        self.assertNotIn('adb', [c[0] for c in self.commands()])
+    def test_run_up_provisions_from_post_doctor_status(self):
+        verified = {**self.cli.status, 'observation': 'post-doctor'}
+        self.cli.next_status = [self.cli.status, verified]
+        result = self.adapter.run('2', ['up'])
+        self.tun.assert_called_once_with('2', verified)
+        self.webview.assert_called_once_with('2', verified)
+        self.assertEqual(result['androidWebView'], self.webview.return_value)
+    def test_webview_failure_stops_start_before_animations(self):
+        self.webview.side_effect = RuntimeError('android_webview_preload_failed')
+        with self.assertRaisesRegex(ValueError, 'android_webview_preload_failed'):
+            self.adapter.start('1')
+        self.tun.assert_called_once_with('1', self.cli.status)
+        self.webview.assert_called_once_with('1', self.cli.status)
         self.assertNotIn('adb', [c[0] for c in self.commands()])
     def test_create_disables_only_the_three_standard_global_animations(self):
         self.adapter.create('1')
@@ -169,7 +196,10 @@ class NativeContractTests(unittest.TestCase):
         self.assertEqual(self.cli.animations, {key: '0' for key in M.ANIMATION_SETTINGS})
     def test_repeated_start_already_zero_is_read_only_for_settings(self):
         self.cli.animations = dict(zip(M.ANIMATION_SETTINGS, ('0', '0.0', '-0.00')))
+        self.webview.return_value['changed'] = False
         result = self.adapter.start('1')
+        self.webview.assert_called_once_with('1', self.cli.status)
+        self.assertEqual(result['androidWebView'], self.webview.return_value)
         self.assertEqual(result['eco']['changed'], [])
         self.assertFalse(any(c[:4] == ['adb', 'shell', 'settings', 'put'] for c in self.commands()))
         gets = [c for c in self.commands() if c[:4] == ['adb', 'shell', 'settings', 'get']]
@@ -196,9 +226,13 @@ class NativeContractTests(unittest.TestCase):
                 self.cli.calls.clear(); self.cli.animation_reply_override = reply
                 with self.assertRaises(ValueError):self.adapter.start('1')
                 self.assertFalse(any(c[:4] == ['adb', 'shell', 'settings', 'put'] for c in self.commands()))
-    def test_read_only_health_and_list_do_not_change_animation_settings(self):
-        self.adapter.ready('1'); self.adapter.listing()
+    def test_health_list_and_stop_do_not_provision_or_change_settings(self):
+        self.cli.rows['1'] = {'instanceName': 'phone-1', 'state': 'committed'}
+        self.adapter.run('1', ['health'])
+        self.adapter.listing()
+        self.adapter.run('1', ['stop'])
         self.tun.assert_not_called()
+        self.webview.assert_not_called()
         self.assertFalse(any(c[0] == 'adb' for c in self.commands()))
     def test_replacement_during_animation_configuration_is_not_success(self):
         replacement = copy.deepcopy(self.cli.status)
@@ -272,10 +306,12 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(json.loads(stdout), payload)
     def test_if_missing_converges_matching_instance_without_recreate(self):
-        with patch.object(M.runpy, 'run_path') as loader:
-            loader.return_value['ensure'].return_value = {'ok': True, 'ready': True, 'created': False}
+        with mock_provisioning(created=False, changed=False) as (tun, webview):
             code, stdout, stderr = self.main(['create', '1', '--if-missing'])
         self.assertEqual(code, 0, stderr)
+        result = json.loads(stdout)
+        self.assertEqual(result['androidTun'], tun.return_value)
+        self.assertEqual(result['androidWebView'], webview.return_value)
         names = [c[1][1] for c in self.cli.calls]
         self.assertNotIn('init', names)
         self.assertNotIn('delete', names)

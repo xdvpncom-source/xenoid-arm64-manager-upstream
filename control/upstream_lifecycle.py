@@ -1,7 +1,7 @@
 """CLI compatibility for the official, unmodified Xenoid runtime.
 
 Upstream CLI exit codes, authenticated transports and readiness checks remain
-authoritative. Managed starts provision Android's ephemeral TUN device only
+authoritative. Managed starts provision Android's TUN device and WebView
 after convergence. Older installations keep their existing dispatch path.
 """
 from __future__ import annotations
@@ -188,7 +188,13 @@ class Lifecycle:
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
             reason = str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
             raise self.error(f'Android /dev/tun provisioning failed ({reason})') from exc
-        return self.eco_animations(number, {**ready, 'androidTun': tun})
+        try:
+            ensure_webview = runpy.run_path(str(Path(__file__).with_name('android_webview.py')))['ensure']
+            webview = ensure_webview(number, ready['status'])
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+            reason = str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
+            raise self.error(f'Android WebView provisioning failed ({reason})') from exc
+        return self.eco_animations(number, {**ready, 'androidTun': tun, 'androidWebView': webview})
 
     def create(self, number, *, no_google=False):
         rows = self.registry()

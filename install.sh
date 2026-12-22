@@ -55,7 +55,7 @@ done
 [[ -r /sys/kernel/btf/vmlinux ]] || fail 'The running kernel must expose vmlinux BTF.'
 [[ -f ${BASH_SOURCE[0]} ]] || fail 'Run install.sh from a clone or unpacked release.'
 source_tree=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-for file in xenoid-fleet install-toolchain.sh scripts/repair-merged-lib64.py scripts/upstream-run.py scripts/package-upstream-build.py scripts/upstream-compatibility.py patches/regeneration-compat.json patches/regeneration-compat.patch control/android_tun.py control/upstream_lifecycle.py; do
+for file in xenoid-fleet install-toolchain.sh scripts/repair-merged-lib64.py scripts/upstream-run.py scripts/package-upstream-build.py scripts/upstream-compatibility.py patches/regeneration-compat.json patches/regeneration-compat.patch control/android_tun.py control/android_webview.py control/upstream_lifecycle.py; do
     [[ -f $source_tree/$file && ! -L $source_tree/$file ]] || fail "Missing release file: $file"
 done
 [[ ! -L $prefix ]] || fail 'The install prefix must be a real directory.'
@@ -173,6 +173,7 @@ install -o root -g root -m 0644 "$stage/official-upstream.json" "$prefix/officia
 install -o root -g root -m 0755 "$source_tree/xenoid-fleet" "$prefix/xenoid-fleet"
 install -d -o root -g root -m 0755 "$prefix/control"
 install -o root -g root -m 0644 "$source_tree/control/android_tun.py" "$prefix/control/android_tun.py"
+install -o root -g root -m 0644 "$source_tree/control/android_webview.py" "$prefix/control/android_webview.py"
 install -o root -g root -m 0644 "$source_tree/control/upstream_lifecycle.py" "$prefix/control/upstream_lifecycle.py"
 launcher=/usr/local/bin/xenoid-fleet
 if [[ -e $launcher || -L $launcher ]]; then
