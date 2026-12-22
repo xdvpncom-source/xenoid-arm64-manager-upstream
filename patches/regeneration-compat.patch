@@ -1440,3 +1440,70 @@ index 7106c920dcdca17c8699c90d3ecf59e87ed343a9..aba147e425d9bbecedd0b1103619c737
  
      def _statfs_fsid_container_exec(
          self,
+diff --git a/runtime/engine/xenoid-proxy-engine.py b/runtime/engine/xenoid-proxy-engine.py
+index 910279a269708a162a902e8e6ed6d9376d7efb78..b2056f620e36c44881ab4463efb60aa23c4cab79 100755
+--- a/runtime/engine/xenoid-proxy-engine.py
++++ b/runtime/engine/xenoid-proxy-engine.py
+@@ -914,21 +914,28 @@ def container_netns(m):
+  if runtime_inspect(m).get("State",{}).get("Pid")!=pid:raise Error("runtime_identity_mismatch")
+  return pid,start,inode
+-def android_data_interface(base):
+- try: lines=run([*base,"-o","-4","address","show","scope","global"],capture=True,code="ipv6_unsupported").stdout.decode("ascii","strict").splitlines()
+- except UnicodeError as exc:raise Error("ipv6_unsupported") from exc
+- interfaces=set()
+- for line in lines:
+-  tokens=line.split()
+-  if len(tokens)<2:raise Error("ipv6_unsupported")
+-  candidate=tokens[1].split("@",1)[0]
+-  if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,15}",candidate):raise Error("ipv6_unsupported")
+-  interfaces.add(candidate)
+- if len(interfaces)!=1:raise Error("ipv6_unsupported")
+- return next(iter(interfaces))
++def android_data_interface(base,m):
++ # A VPN can add a global IPv4 address on a separate interface. Validate
++ # the container's own link against its lease before touching its IPv6 table.
++ interface="rmnet_data0"
++ # iproute2 omits the link-layer address with the -4 filter.
++ raw=run([*base,"-j","address","show","dev",interface,"scope","global"],capture=True,code="ipv6_unsupported").stdout
++ try:
++  if len(raw)>65536:raise ValueError
++  links=json.loads(raw.decode("ascii","strict"))
++  if not isinstance(links,list) or len(links)!=1:raise ValueError
++  link=links[0]
++  if not isinstance(link,dict) or link.get("ifname")!=interface:raise ValueError
++  index=link.get("ifindex")
++  if type(index) is not int or not 1<=index<(1<<31):raise ValueError
++  if link.get("address")!=m["android"]["mac"]:raise ValueError
++  addresses=link.get("addr_info")
++  if not isinstance(addresses,list) or not all(isinstance(item,dict) for item in addresses):raise ValueError
++  owned=[item for item in addresses if item.get("family")=="inet" and item.get("scope")=="global"]
++  if len(owned)!=1 or owned[0].get("local")!=m["android"]["ipv4"] or owned[0].get("prefixlen")!=28:raise ValueError
++ except (ValueError,KeyError,TypeError,RecursionError) as exc:raise Error("ipv6_unsupported") from exc
++ return interface
+ def android_ipv6(m,pid,repair=False):
+- base=[tool("nsenter"),"--target",str(pid),"--net",tool("ip")];address=m["android"]["ipv6"];network=ipaddress.ip_network(address+"/64",strict=False);gateway=str(network.network_address+1);interface="rmnet_data0"
+- # The runtime renames the container data link to rmnet_data0 before Android
+- # boots; the dynamic resolver only cross-checks that single-interface invariant.
+- if android_data_interface(base)!=interface:raise Error("ipv6_unsupported")
++ base=[tool("nsenter"),"--target",str(pid),"--net",tool("ip")];address=m["android"]["ipv6"];network=ipaddress.ip_network(address+"/64",strict=False);gateway=str(network.network_address+1)
++ interface=android_data_interface(base,m)
+  try:
+   interface_index=integer(int(run([*base,"-o","link","show","dev",interface],capture=True,code="ipv6_unsupported").stdout.decode("ascii","strict").split(":",1)[0]),1,(1<<31)-1)
+diff --git a/src/xenoid/backend/proxy.py b/src/xenoid/backend/proxy.py
+index ccd30c1b8725c8089f5729623a119443130651f1..2435907819b2b37dbd8852193769cbd80cb5c321 100644
+--- a/src/xenoid/backend/proxy.py
++++ b/src/xenoid/backend/proxy.py
+@@ -1392,9 +1392,10 @@ class ProxyMixin:
+                     "ownership_mismatch",
+                     "cleanup_incomplete",
++                    "ipv6_unsupported",
+                 }
+             ):
+-                # Repair an older installed control helper that rejected Docker's
+-                # valid stopped-container representation. Staging is inert; the
+-                # candidate still validates the existing signed manifest/owner.
++                # Older helpers also reject a second IPv4 interface from a VPN.
++                # The staged helper must verify the live lease and quarantine
++                # successfully before it can replace the installed control.
+                 staged = self._proxy_stage_control_bundle(expected_digest)
+                 quarantined = self._proxy_root_json(

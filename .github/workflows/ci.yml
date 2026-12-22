@@ -56,6 +56,8 @@ jobs:
           persist-credentials: false
       - name: Apply exact native compatibility patch
         run: python scripts/upstream-compatibility.py apply --upstream "$GITHUB_WORKSPACE/native-core"
+      - name: Verify the Android network interface with and without a VPN
+        run: python tests/native/proxy-underlay/run.py "$GITHUB_WORKSPACE/native-core"
       - name: Verify GLES dispatch before and after context creation
         run: python tests/native/graphics-dispatch/run.py --root "$GITHUB_WORKSPACE/native-core"
       - name: Verify preboot guard image payload checks
