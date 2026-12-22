@@ -350,11 +350,64 @@ class TestAutomation(unittest.TestCase):
                                     "dry_run=False, _operation_lock_held=True)")
         restored = restored.replace(
             "            self.managed_identity_gate(manager, store, operation_key, receipt or {}, deadline)\n", "")
+        for config in ("self.config", "config"):
+            guard = ("        from qa_graphics import require_regeneration_allowed\n"
+                     f"        require_regeneration_allowed({config})\n")
+            self.assertEqual(restored.count(guard), 1)
+            restored = restored.replace(guard, "")
         marker, end = "    def set_frame_rate(self, fps, timeout=None):", "\n    def adb("
         old_rate = before[before.index(marker):before.index(end, before.index(marker))]
         new_rate = restored[restored.index(marker):restored.index(end, restored.index(marker))]
         restored = restored.replace(new_rate, old_rate)
         self.assertEqual(restored, before)
+
+    def test_optional_maintenance_migration_is_explicit_and_idempotent(self):
+        change = self.mod.preserve_optional_maintenance
+        source = ("PRESERVE_DEVICE_DATA = True\nGOOGLE_DATA_RESET_ENABLED = False\n"
+                  "REGENERATE_ENABLED = True\nraise AssertionError()\n")
+        protected = change(source)
+        self.assertEqual(protected, source.replace("REGENERATE_ENABLED = True", "REGENERATE_ENABLED = False"))
+        self.assertEqual(change(protected), protected)
+        for unsafe in (source.replace("DATA = True", "DATA = False"),
+                       source.replace("False", "True"), source + "REGENERATE_ENABLED = True\n",
+                       source.replace("= True", "= read_config()"), ""):
+            with self.subTest(unsafe=unsafe), self.assertRaises(ValueError):
+                change(unsafe)
+
+    def test_preservation_directive_is_read_without_executing_script(self):
+        check = self.mod.require_regeneration_allowed
+        for source in ("raise AssertionError()", "# PRESERVE_DEVICE_DATA = True",
+                       "message = 'PRESERVE_DEVICE_DATA = True'", "PRESERVE_DEVICE_DATA=False"):
+            with self.subTest(source=source):
+                self.assertIsNone(check({"source": source}))
+        for source in ("PRESERVE_DEVICE_DATA=True  # keep data", "PRESERVE_DEVICE_DATA: bool = True"):
+            with self.subTest(source=source), self.assertRaisesRegex(RuntimeError, "regeneration_blocked_data_loss"):
+                check({"source": source})
+
+    def test_preservation_blocks_direct_regeneration_and_prior_run_replay(self):
+        tree = ast.parse(self.staged["script_host.py"])
+        broker = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "Broker")
+        direct = next(n for n in broker.body if isinstance(n, ast.FunctionDef) and n.name == "regenerate")
+        resume = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "resume_regeneration_receipts")
+        config = {"run_id": "current", "source": "PRESERVE_DEVICE_DATA = True"}
+        self.host.context.resource_tag = "tag"
+        receipt = {"binding": {"instance_id": "abc", "resource_tag": "tag"},
+                   "status": "pending", "post_google": {"clear_packages": ["com.example"]}}
+        original = copy.deepcopy(receipt)
+        store = Mock()
+        store.pending.return_value = [("old", 1, "key", receipt)]
+        ns = {"RegenerationReceipts": Mock(return_value=store), "recovery_current": Mock(),
+              "trusted_device": Mock(return_value=self.host), "regeneration_replay_config": Mock()}
+        exec(compile(ast.Module(body=[direct, resume], type_ignores=[]), "script_host.py", "exec"), ns)
+        device = Mock(config=config)
+        with self.assertRaisesRegex(RuntimeError, "regeneration_blocked_data_loss"):
+            ns["regenerate"](device, operation_key="key")
+        device._regenerate.assert_not_called()
+        with self.assertRaisesRegex(RuntimeError, "regeneration_blocked_data_loss"):
+            ns["resume_regeneration_receipts"]("/test", 1, config, 0, {})
+        ns["regeneration_replay_config"].assert_not_called()
+        store.save.assert_not_called()
+        self.assertEqual(receipt, original)
 
     def test_frame_rate_sdk_delegates_to_official_native_owner(self):
         tree = ast.parse(self.staged["script_host.py"])

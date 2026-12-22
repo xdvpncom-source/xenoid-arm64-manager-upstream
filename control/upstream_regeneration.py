@@ -1,4 +1,5 @@
 """Load the official CLI package without sharing per-operation overrides."""
+import ast
 import importlib.util
 import hashlib
 import os
@@ -11,6 +12,59 @@ class OfficialRegenerationPending(RuntimeError):
     def __init__(self, code):
         self.code = code
         super().__init__(code)
+
+
+def preserve_optional_maintenance(source):
+    """Prepare a new, inactive revision of a data-preserving workflow.
+
+    Only the literal opt-in workflow settings may be migrated. This never
+    executes code, mutates a running revision or starts a device.
+    """
+    flags = {"PRESERVE_DEVICE_DATA", "GOOGLE_DATA_RESET_ENABLED", "REGENERATE_ENABLED"}
+    values = {}
+    for node in ast.parse(source).body:
+        if not isinstance(node, ast.Assign) or len(node.targets) != 1:
+            continue
+        target = node.targets[0]
+        if not isinstance(target, ast.Name) or target.id not in flags:
+            continue
+        if (target.id in values or not isinstance(node.value, ast.Constant)
+                or type(node.value.value) is not bool):
+            raise ValueError("Ambiguous workflow settings")
+        values[target.id] = node.value
+    if (values.keys() != flags or not values["PRESERVE_DEVICE_DATA"].value
+            or values["GOOGLE_DATA_RESET_ENABLED"].value):
+        raise ValueError("Expected an explicitly data-preserving workflow")
+    flag = values["REGENERATE_ENABLED"]
+    if not flag.value:
+        return source
+    lines = source.splitlines(keepends=True)
+    if lines[flag.lineno - 1].strip() != "REGENERATE_ENABLED = True":
+        raise ValueError("Unsupported optional regeneration setting")
+    lines[flag.lineno - 1] = lines[flag.lineno - 1].replace("True", "False")
+    return "".join(lines)
+
+
+def require_regeneration_allowed(config):
+    """Check the requesting workflow before loading an older recovery plan.
+
+    Official regeneration resets Android per-app identifiers. A pending
+    operation from an earlier workflow may also clear Google service data.
+    Never evaluate a script or depend on a particular version number here.
+    """
+    source = (config or {}).get("source", "")
+    if "PRESERVE_DEVICE_DATA" not in source:
+        return
+    for node in ast.parse(source).body:
+        if not isinstance(node, (ast.Assign, ast.AnnAssign)):
+            continue
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+        if not any(isinstance(t, ast.Name) and t.id == "PRESERVE_DEVICE_DATA" for t in targets):
+            continue
+        if not (isinstance(node.value, ast.Constant) and node.value.value is False):
+            # A terminal error avoids indefinite retries of an incompatible plan.
+            raise RuntimeError("regeneration_blocked_data_loss: data preservation is enabled. "
+                               "No native regeneration or saved cleanup was requested.")
 
 
 def official_operation_id(config, key, receipt=None, state=None):

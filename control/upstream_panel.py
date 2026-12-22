@@ -110,6 +110,15 @@ def automation_files(ssh, files):
               "    def set_frame_rate(self, fps, timeout=None):\n"
               "        from qa_graphics import official_frame_rate\n"
               "        return official_frame_rate(self, fps, timeout=timeout)\n\n" + worker[end:])
+    # Recovery can precede script execution and switch to an older configuration.
+    # Check the requesting workflow before that switch and before any new plan.
+    direct = '        if type(timeout) is not int or timeout < 0:\n            raise ValueError("Regeneration timeout must be a nonnegative integer; zero is unlimited")\n'
+    replay = "        pinned = regeneration_replay_config(folder, run, binding, receipt)\n"
+    for anchor, config in ((direct, "self.config"), (replay, "config")):
+        if worker.count(anchor) != 1:
+            raise RemoteError("Cannot verify the official regeneration guard location")
+        worker = worker.replace(anchor, "        from qa_graphics import require_regeneration_allowed\n"
+                                f"        require_regeneration_allowed({config})\n" + anchor, 1)
     compile(worker, "script_host.py", "exec")
     host_vm = files.get("qa_host_memory.py", "")
     if hashlib.sha256(host_vm.encode()).hexdigest() != HOST_VM_SHA256:
