@@ -55,6 +55,33 @@ def _vpn_route_families(link, iface):
     return status(kinds[4]), status(kinds[6])
 
 
+def _network_signals(line):
+    """Keep the live network state and capability tokens in their own fields."""
+    record = re.fullmatch(r"NetworkAgentInfo\{network\{[0-9]+\}\s+(.+)\}", line)
+    if not record or line.count("{") != line.count("}"):
+        return None
+    body = record[1]
+    for marker in (r"\bni\{", r"\bnc\{", r"\bTransports:", r"\bCapabilities:"):
+        if len(re.findall(marker, body)) != 1:
+            return None
+    state = re.search(r"\bni\{([^}]*)\}", body)
+    network = re.search(r"\bnc\{\[(.*?)\]\}", body)
+    if not state or not network:
+        return None
+    # Match the entire value. Historical policy flags elsewhere in the record
+    # and incomplete capability names must not count as current validation.
+    tokens = r"([A-Z0-9_]+(?:[&|][A-Z0-9_]+)*)"
+    fields = re.search(r"\bTransports:\s*" + tokens + r"\s+Capabilities:\s*" + tokens
+                       + r"(?=\s|$)", network[1])
+    if not fields:
+        return None
+    transports, capabilities = (re.split(r"[&|]", field) for field in fields.groups())
+    if (len(transports) != len(set(transports)) or len(capabilities) != len(set(capabilities))
+            or {"VALIDATED", "NOT_VALIDATED"}.issubset(capabilities)):
+        return None
+    return state[1], transports, capabilities, network[1]
+
+
 def vpn_snapshot(dump, uid):
     """Return (handle, tun, IPv4, IPv6, validated) for a unique connected VPN."""
     if not isinstance(dump, str) or not re.fullmatch(r"[0-9]+", str(uid)):
@@ -62,30 +89,41 @@ def vpn_snapshot(dump, uid):
     sections = re.split(r"(?m)^Current Networks:[ \t]*\r?$", dump)
     if len(sections) != 2:
         return None
-    current = re.split(r"(?m)^\S", sections[1], maxsplit=1)[0]
+    # Reaching EOF after one complete record does not rule out a second VPN.
+    boundary = re.search(r"(?m)^\S[^\r\n]*", sections[1])
+    if not boundary or not re.fullmatch(r"[^:{}]+:(?:[ \t].*)?", boundary[0]):
+        return None
+    current = sections[1][:boundary.start()]
     active = []
     for line in current.splitlines():
-        if not line.lstrip().startswith("NetworkAgentInfo{network{"):
+        line = line.strip()
+        if not line.startswith("NetworkAgentInfo"):
             continue
-        state = re.search(r"\bni\{VPN\b([^}]*)\}", line)
-        transports = re.search(r"\bTransports:\s*([^\]]*?)\s+Capabilities:", line)
-        vpn = bool(transports and re.search(r"\bVPN\b", transports[1]))
-        if not state and not vpn:
-            continue
-        if state and re.search(r"\bDISCONNECTED\b", state[1]):
-            continue
-        if not state or not vpn or not re.search(r"\bCONNECTED\b", state[1]):
+        signals = _network_signals(line)
+        if signals is None:
             return None
-        active.append(line)
+        info, transports, capabilities, network = signals
+        is_vpn = re.match(r"VPN\b", info)
+        vpn = "VPN" in transports
+        if not is_vpn and not vpn:
+            continue
+        # A description in "extra:" may contain status-like words.
+        state = re.match(r"VPN(?:\[[^\]]*\])?\s+(CONNECTED|DISCONNECTED)(?=\s|$)", info)
+        if not state or not vpn or len(re.findall(r"\b(?:CONNECTED|DISCONNECTED)\b", info)) != 1:
+            return None
+        if state[1] == "DISCONNECTED":
+            continue
+        active.append((line, network, capabilities))
     if len(active) != 1:
         return None
-    line = active[0]
-    owners = re.findall(r"\bOwnerUid:\s*([0-9]+)\b", line)
-    handles = re.findall(r"\bhandle\{([1-9][0-9]{0,19})\}", line)
+    line, network, capabilities = active[0]
+    for marker in (r"\bOwnerUid:", r"\bhandle\{", r"\blp\{"):
+        if len(re.findall(marker, line)) != 1:
+            return None
+    owner = re.search(r"\bOwnerUid:\s*([0-9]+)(?=\s|$)", network)
+    handle = re.search(r"\bhandle\{([1-9][0-9]{0,19})\}", line)
     link = re.search(r"\blp\{\{InterfaceName:\s*(tun[0-9]{1,12})\s+", line)
-    if owners != [str(uid)] or len(handles) != 1 or not link:
+    if not owner or owner[1] != str(uid) or not handle or not link:
         return None
     ipv4, ipv6 = _vpn_route_families(line[link.end():], link[1])
-    caps = re.search(r"\bCapabilities:\s*([A-Z0-9_&|]+)", line)
-    validated = bool(caps and re.search(r"\bVALIDATED\b", caps[1]))
-    return int(handles[0]), link[1], ipv4, ipv6, validated
+    return int(handle[1]), link[1], ipv4, ipv6, "VALIDATED" in capabilities

@@ -11,6 +11,7 @@ from vpn_health import REPORT, observation_key, public_observation
 
 BASE = Path("/opt/xenoid-foxi-network")
 HERE = Path(__file__).resolve().parent
+DEBUG_APK_SHA256 = "99c151f5f6ed87661cef7b564c7fe03a1b5c1d6e46e2aad6c9df7d132246816a"
 PINS = {
     "host.py": "12bef7f58e7ebffe8ed840fef388ea2f221632c632dffaeb1430858a815e8e29",
     "inventory.py": "42883cfd9d20282fab6cf03b2ddb51fb4b71ac186708785df34d8e43c7b8d1bb",
@@ -90,6 +91,9 @@ def main():
     code = host_code()
     sys.path.insert(0, str(BASE))
     import inventory as service
+    # This process is a read-only observer. Do not enroll a debug APK in
+    # the network profile service or replace the release mapping there.
+    service.BUILDS = {**service.BUILDS, DEBUG_APK_SHA256: 45}
     hosts = list(service.SLOTS)
     before = active(service, hosts)
     started = int(time.time())

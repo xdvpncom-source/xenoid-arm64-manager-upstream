@@ -60,8 +60,58 @@ class PassiveVpnRoutes(unittest.TestCase):
         self.assertEqual(vpn_snapshot(sample, 10123),
                          (123456789, "tun0", "routed", "missing", False))
 
+    def test_android_format_variants_and_current_capabilities(self):
+        line = (record(V4, "0:0:0:0:0:0:0:0/0 -> :: tun0 mtu 0")
+                .replace("ni{VPN CONNECTED extra}", "ni{VPN[] CONNECTED extra: }")
+                .replace("lp{{", "Score(60) everValidated lp{{")
+                .replace("Transports: VPN", "Transports: WIFI|VPN")
+                .replace("10123 ]}}", "10123 AdminUids: [10123] ]} factorySerialNumber{1}}"))
+        for token, expected in [("VALIDATED", True), ("EVER_VALIDATED", False),
+                                ("NOT_VALIDATED", False), ("VALIDATED_OTHER", False)]:
+            with self.subTest(token=token):
+                sample = dump(line.replace("VALIDATED", token)).replace("\n", "\r\n")
+                self.assertEqual(vpn_snapshot(sample, 10123),
+                                 (123456789, "tun0", "routed", "routed", expected))
+
+    def test_incomplete_section_or_record_is_not_a_unique_vpn(self):
+        line = record(V4, V6)
+        with_serial = line[:-1] + " factorySerialNumber{1}}"
+        for sample in [
+            dump(line).split("Network Requests:")[0],
+            dump(line).replace("Network Requests:", "Network Req"),
+            dump(line[:-1]), dump(line[:-2]), dump(line[:-10]),
+            dump(with_serial[:-1]),
+            dump(line, "  NetworkAgentInfo{truncated"),
+            dump(line, "  NetworkAgentInfo{network{124} ni{VPN CONNECTED}}"),
+            dump(line, line[:-1]), dump(line + line),
+        ]:
+            with self.subTest(sample=sample):
+                self.assertIsNone(vpn_snapshot(sample, 10123))
+
+    def test_malformed_or_contradictory_signals_are_not_a_receipt(self):
+        line = record(V4)
+        for field, replacement in [
+            ("VALIDATED", "VALIDATEDxyz"),
+            ("VALIDATED", "VALIDATED-OLD"),
+            ("VALIDATED", "VALIDATED&NOT_VALIDATED"),
+            ("VALIDATED", "VALIDATED&VALIDATED"),
+            ("Transports: VPN", "Transports: VPN Transports: WIFI"),
+            ("OwnerUid:", "Transports: WIFI Capabilities: INTERNET OwnerUid:"),
+            ("OwnerUid:", "Capabilities: INTERNET OwnerUid:"),
+            ("OwnerUid:", "OwnerUid: malformed OwnerUid:"),
+            ("handle{", "handle{0} handle{"),
+            ("ni{VPN", "ni{VPN DISCONNECTED} ni{VPN"),
+            ("CONNECTED", "CONNECTED DISCONNECTED"),
+            ("CONNECTED", "CONNECTING extra: CONNECTED"),
+            ("lp{{", "lp{{InterfaceName: tun1 }} lp{{"),
+            ("nc{[", "nc{[ ]} nc{["),
+        ]:
+            with self.subTest(replacement=replacement):
+                self.assertIsNone(vpn_snapshot(dump(line.replace(field, replacement)), 10123))
+
     def test_missing_primary_routes_cannot_borrow_a_stacked_route(self):
         line = record(V6).replace("Routes:", "Stacked: [ {InterfaceName: tun1 Routes:")
+        line = line.replace("]}} nc{", "]} ]}} nc{")
         self.assertEqual(vpn_snapshot(dump(line), 10123)[2:4], ("unknown", "unknown"))
 
     def test_untrusted_or_ambiguous_network(self):
