@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Runtime-free regression tests for the manifest-owned proxy underlay."""
+from argparse import Namespace
+from contextlib import ExitStack, contextmanager
 import copy
+import fcntl
 import hashlib
 import importlib.util
 import ipaddress
@@ -17,7 +20,11 @@ CORE = Path(sys.argv.pop(1)).resolve()
 sys.path.insert(0, str(CORE / "src"))
 from xenoid.backend.proxy import ProxyMixin
 from xenoid.backend.observe import _active_proxy_matches
+from xenoid import cli, daemon_client
+from xenoid.cli import parser as cli_parser
+from xenoid.config import InstanceError
 from xenoid.daemon_client import DaemonClient, wait_for_proxy_check
+from xenoid.operation_lock import OPERATION_LOCK_TIMEOUT_ENV, operation_lock_is_held
 from xenoid.proxy_controller import ProxyController
 
 SOURCE = CORE / "runtime" / "engine" / "xenoid-proxy-engine.py"
@@ -329,6 +336,223 @@ class CommittedProxyTests(unittest.TestCase):
             self.assertFalse(self.confirm()["ok"])
             wait.assert_called_once_with(self.client)
 
+    def running_check(self, outcome, *, current=None, host=None, previous=None, check=None,
+                      observation=None):
+        self.manager.reset_mock()
+        self.manager._proxy_failure = ProxyMixin._proxy_failure
+        self.manager.proxy_engine_status.side_effect = [self.host, host or self.host]
+        self.client.reset_mock()
+        self.client.proxy_status.side_effect = [previous or self.status, current or self.fresh()]
+        self.client.proxy_check.return_value = check or dict(ok=True, generation=1, checkId=2)
+        with patch("xenoid.proxy_controller.operation_lock_is_held", return_value=True), \
+                patch("xenoid.daemon_client.wait_for_proxy_check", return_value=outcome) as wait:
+            result = ProxyMixin.check_running_proxy(self.manager, self.client, self.controller,
+                                                    observation=observation)
+        if wait.called:
+            wait.assert_called_once_with(self.client, expected_check_id=2, expected_generation=1,
+                                         expected_runtime_epoch=self.epoch)
+        self.client.proxy_source.assert_not_called()
+        self.client.proxy_enabled.assert_not_called()
+        self.client.proxy_clear.assert_not_called()
+        self.manager.proxy_off.assert_not_called()
+        return result
+
+    def outage(self, code="probe_failed"):
+        status = self.fresh()
+        status["report"].update(phase="error", dataPlaneVerified=False,
+                                structuralApplied=False, errorCode=code)
+        status["probe"]["errorCode"] = code
+        return status
+
+    def test_running_proxy_accepts_fresh_proof_without_reinstalling(self):
+        result = self.running_check(self.fresh())
+        self.assertEqual(result, self.fresh())
+        self.client.proxy_check.assert_called_once_with()
+        self.assertEqual(self.manager.proxy_engine_status.call_count, 2)
+        self.manager.proxy_quarantine.assert_not_called()
+
+    @contextmanager
+    def observe_check(self):
+        self.client.proxy_check.assert_called_once_with()
+        self.assertEqual(self.client.proxy_status.call_count, 1)
+        daemon_client.wait_for_proxy_check.assert_not_called()
+        yield
+        daemon_client.wait_for_proxy_check.assert_called_once()
+        self.assertEqual(self.client.proxy_status.call_count, 1)
+        self.manager.proxy_quarantine.assert_not_called()
+
+    def test_observed_proxy_revalidates_current_check_before_acting(self):
+        for outcome in (self.fresh(), dict(ok=False, code="data_plane_unverified")):
+            for change in (dict(generation=2), dict(checkId=3), dict(runtimeEpoch="b" * 64),
+                           dict(enabled=False), dict(configured=False), dict(instanceId="other")):
+                with self.subTest(change=change, success=outcome["ok"]):
+                    observation = Mock(side_effect=self.observe_check)
+                    result = self.running_check(outcome, current=dict(self.fresh(), **change),
+                                                observation=observation)
+                    self.assertEqual(result["code"], "agent_stale")
+                    observation.assert_called_once_with()
+                    self.assertEqual(self.client.proxy_status.call_count, 2)
+                    self.manager.proxy_quarantine.assert_not_called()
+
+    def test_observed_proxy_checks_unchanged_route_after_reacquiring(self):
+        result = self.running_check(self.fresh(), observation=self.observe_check)
+        self.assertEqual(result, dict(self.fresh(), checkCompleted=True))
+        self.assertEqual(self.client.proxy_status.call_count, 2)
+        self.manager.proxy_quarantine.assert_not_called()
+        transient = dict(ok=False, code="probe_failed")
+        self.assertEqual(self.running_check(transient, current=self.outage(),
+                                            observation=self.observe_check), transient)
+        self.assertEqual(self.client.proxy_status.call_count, 2)
+        self.manager.proxy_quarantine.assert_not_called()
+        failure = dict(ok=False, code="data_plane_unverified")
+        self.assertEqual(self.running_check(failure, observation=self.observe_check), failure)
+        self.manager.proxy_quarantine.assert_called_once_with(1)
+
+    def test_observed_success_cannot_replace_missing_or_regressed_live_evidence(self):
+        incomplete = dict(self.fresh(), report=None)
+        result = self.running_check(self.fresh(), current=incomplete, observation=self.observe_check)
+        self.assertEqual(result["code"], "agent_stale")
+        self.manager.proxy_quarantine.assert_not_called()
+        reset = dict(self.host, counters={"v6TcpEgress": 0})
+        result = self.running_check(self.fresh(), host=reset, observation=self.observe_check)
+        self.assertEqual(result["code"], "data_plane_unverified")
+        self.manager.proxy_quarantine.assert_called_once_with(1)
+
+    def test_running_proxy_needs_previous_proof_before_recheck(self):
+        for previous in (dict(self.status, report=None), dict(self.status, quarantined=True),
+                         dict(self.status, runtimeEpoch="b" * 64)):
+            with self.subTest(previous=previous):
+                self.assertIsNone(self.running_check(self.fresh(), previous=previous))
+                self.client.proxy_check.assert_not_called()
+                self.manager.proxy_quarantine.assert_not_called()
+
+    def test_running_proxy_retains_proven_route_but_reports_outage(self):
+        for code in ("probe_timeout", "probe_failed", "proxy_outbound_unavailable"):
+            with self.subTest(code=code):
+                failure = dict(ok=False, code=code)
+                result = self.running_check(failure, current=self.outage(code))
+                self.assertEqual(result, failure)
+                self.client.proxy_check.assert_called_once_with()
+                self.assertEqual(self.manager.proxy_engine_status.call_count, 2)
+                self.manager.proxy_quarantine.assert_not_called()
+
+    def test_running_proxy_outage_requires_bound_host_and_monotonic_counters(self):
+        failure = dict(ok=False, code="probe_failed")
+        for change in (dict(counters={}), dict(counters={"v6TcpEgress": 3}),
+                       dict(structuralApplied=False), dict(phase="quarantined"),
+                       dict(resourceTag="other"), dict(instanceId="other"),
+                       dict(generation=2), dict(runtimeEpoch="b" * 64)):
+            with self.subTest(change=change):
+                result = self.running_check(failure, current=self.outage(), host=dict(self.host, **change))
+                self.assertEqual(result, failure)
+                self.manager.proxy_quarantine.assert_called_once_with(1)
+
+    def test_running_proxy_outage_requires_current_matching_error_report(self):
+        failure = dict(ok=False, code="probe_failed")
+        for field, change in (
+            (None, dict(enabled=False)), (None, dict(stateReadable=False)),
+            (None, dict(instanceId="other")), (None, dict(runtimeEpoch="b" * 64)),
+            (None, dict(checkId=3)), (None, dict(generation=2)), (None, dict(report=None)),
+            ("report", dict(checkId=1)), ("report", dict(generation=2)),
+            ("report", dict(phase="active")), ("report", dict(dataPlaneVerified=True)),
+            ("report", dict(errorCode="agent_channel_auth_failed")),
+            ("report", dict(errorCode=["probe_timeout"])),
+        ):
+            with self.subTest(field=field, change=change):
+                current = self.outage()
+                (current[field] if field else current).update(change)
+                self.assertEqual(self.running_check(failure, current=current), failure)
+                self.manager.proxy_quarantine.assert_called_once_with(1)
+
+    def test_running_proxy_hard_failure_quarantines_only_the_checked_route(self):
+        for code in ("data_plane_unverified", "agent_channel_auth_failed", "engine_quarantined",
+                     "agent_stale", "runtime_epoch_mismatch", "proxy_disabled"):
+            with self.subTest(code=code):
+                failure = dict(ok=False, code=code)
+                self.assertEqual(self.running_check(failure), failure)
+                if code in ("agent_stale", "runtime_epoch_mismatch", "proxy_disabled"):
+                    self.manager.proxy_quarantine.assert_not_called()
+                else:
+                    self.manager.proxy_quarantine.assert_called_once_with(1)
+        for check in (dict(ok=True, generation=2, checkId=2), dict(ok=True, generation=1, checkId=1)):
+            with self.subTest(check=check):
+                self.assertEqual(self.running_check(self.fresh(), check=check)["code"], "agent_stale")
+                self.manager.proxy_quarantine.assert_not_called()
+
+
+class ProxyObservationTests(unittest.TestCase):
+    def setUp(self):
+        resources = ExitStack()
+        self.addCleanup(resources.close)
+        root = Path(resources.enter_context(tempfile.TemporaryDirectory())) / "instance"
+        self.args = Namespace(context=Namespace(instance_id=root.name, state_root=root),
+                              lease={"version": 1}, config={"profile": "one"}, _operation_lock_held=True)
+        resources.enter_context(patch.dict(os.environ, {OPERATION_LOCK_TIMEOUT_ENV: "0"}))
+        self.locks = resources.enter_context(ExitStack())
+        self.locks.enter_context(cli.cli_operation_lock(self.args))
+        self.refresh = resources.enter_context(patch.object(cli, "_refresh_instance_under_lock"))
+        self.guard = resources.enter_context(
+            patch.object(cli, "_reject_unrelated_regeneration_mutation", return_value=None))
+        self.runtime = resources.enter_context(patch.object(cli, "runtime"))
+        self.snapshot = resources.enter_context(
+            patch.object(cli.SnapshotStore, "assert_runtime_mutation_allowed"))
+
+    def assert_locked(self, held):
+        self.assertIs(self.args._operation_lock_held, held)
+        self.assertIs(operation_lock_is_held("instance"), held)
+
+    def test_wait_releases_lock_then_rechecks_guards_under_lock_even_on_timeout(self):
+        self.refresh.side_effect = lambda args: self.assert_locked(True)
+        self.assert_locked(True)
+        with self.assertRaises(TimeoutError):
+            with cli_parser._proxy_observation(self.args, self.locks):
+                self.assert_locked(False)
+                self.refresh.assert_not_called()
+                raise TimeoutError("probe timed out")
+        self.assert_locked(True)
+        self.refresh.assert_called_once_with(self.args)
+        self.guard.assert_called_once_with(self.args)
+        self.snapshot.assert_called_once_with(self.runtime.return_value)
+        self.locks.close()
+        self.assertFalse(operation_lock_is_held("instance"))
+
+    def test_busy_reacquisition_does_not_refresh_or_continue_unlocked(self):
+        # A separate open file description simulates a lifecycle command
+        # acquiring the same kernel lock while the read-only poll runs.
+        with (self.args.context.state_root / "operation.lock").open("r+") as other:
+            with self.assertRaises(InstanceError) as error:
+                with cli_parser._proxy_observation(self.args, self.locks):
+                    self.assert_locked(False)
+                    fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertEqual(error.exception.code, "instance_busy")
+            self.assert_locked(False)
+            self.refresh.assert_not_called()
+            self.snapshot.assert_not_called()
+
+    def test_changed_context_lease_or_config_refuses_to_resume(self):
+        for field in ("context", "lease", "config"):
+            with self.subTest(field=field):
+                before = getattr(self.args, field)
+                self.refresh.side_effect = lambda args: setattr(args, field, object())
+                with self.assertRaises(InstanceError) as error:
+                    with cli_parser._proxy_observation(self.args, self.locks):
+                        self.assert_locked(False)
+                self.assertEqual(error.exception.code, "instance_identity_mismatch")
+                setattr(self.args, field, before)
+                self.assert_locked(True)
+                self.guard.assert_not_called()
+
+    def test_pending_regeneration_or_snapshot_refuses_to_resume(self):
+        for code in ("device_regeneration_pending", "snapshot_recovery_required"):
+            with self.subTest(code=code):
+                self.guard.return_value = {"error": code} if code == "device_regeneration_pending" else None
+                self.snapshot.side_effect = InstanceError("snapshot_recovery_required")
+                with self.assertRaises(InstanceError) as error:
+                    with cli_parser._proxy_observation(self.args, self.locks):
+                        self.assert_locked(False)
+                self.assertEqual(error.exception.code, code)
+                self.assert_locked(True)
+
 
 class FleetDefaultTests(unittest.TestCase):
     def setUp(self):
@@ -512,7 +736,7 @@ class ProxyCheckRetryTests(unittest.TestCase):
         def sleep(seconds):
             self.assertGreater(seconds, 0)
             self.elapsed += seconds
-            self.assertLessEqual(self.elapsed, min(timeout, 65.0))
+            self.assertLessEqual(self.elapsed, min(timeout, 180.0))
 
         expected = {} if allocate else dict(expected_generation=3, expected_check_id=7,
                                               expected_runtime_epoch=self.ready["runtimeEpoch"])
@@ -530,12 +754,30 @@ class ProxyCheckRetryTests(unittest.TestCase):
 
     def test_transient_errors_recover_on_the_original_check_only(self):
         for field in ("report", "probe"):
-            for code in ("probe_timeout", "proxy_outbound_unavailable"):
+            for code in ("probe_timeout", "probe_failed", "proxy_outbound_unavailable"):
                 with self.subTest(field=field, code=code):
                     result = self.wait(self.error(field, code), self.pending, self.ready,
                                        allocate=field == "report")
                     self.assertGreater(self.elapsed, 0)
                     self.assertEqual(result, dict(self.ready, checkCompleted=True))
+
+    def test_slow_provider_recovers_after_90_seconds_without_a_second_check(self):
+        outage = self.error("probe", "probe_failed")
+        result = self.wait(*([outage] * 90), self.ready, timeout=300, allocate=True)
+        self.assertEqual(self.elapsed, 90)
+        self.assertEqual(result, dict(self.ready, checkCompleted=True))
+
+    def test_transient_probe_cannot_hide_a_forbidden_success(self):
+        for flag, capability in (("udpAllowed", "v4UdpProxy"), ("udpAllowed", "v6UdpProxy"),
+                                 ("ipv6Allowed", "v6TcpProxy")):
+            with self.subTest(capability=capability):
+                failed = self.error("probe", "probe_failed")
+                failed[flag] = False
+                failed["probe"]["capabilities"] = {key: key == capability
+                                                   for key in self.ready["probe"]["capabilities"]}
+                result = self.wait(failed, self.ready)
+                self.assertEqual(result["code"], "data_plane_unverified")
+                self.assertEqual(self.elapsed, 0)
 
     def test_retries_obey_caller_deadline_and_one_grace_window(self):
         for timeout in (0, 2.25, 300):
@@ -544,10 +786,10 @@ class ProxyCheckRetryTests(unittest.TestCase):
                                    self.error("report", "proxy_outbound_unavailable"), timeout=timeout)
                 self.assertFalse(result["ok"])
                 self.assertEqual(result["code"], "proxy_outbound_unavailable" if timeout else "probe_timeout")
-                self.assertEqual(self.elapsed, min(timeout, 65))
+                self.assertEqual(self.elapsed, min(timeout, 180))
         result = self.wait(self.error("probe", "probe_timeout"), self.pending, timeout=300)
         self.assertEqual(result["code"], "proxy_check_timeout")
-        self.assertEqual(self.elapsed, 65)
+        self.assertEqual(self.elapsed, 180)
 
     def test_changed_binding_or_disabled_state_interrupts_retry(self):
         for change, code in ((dict(instanceId="other"), "instance_identity_mismatch"),
@@ -585,6 +827,116 @@ class ProxyCheckRetryTests(unittest.TestCase):
                 result = self.wait(self.error("probe", "probe_timeout"), incomplete, timeout=2)
                 self.assertFalse(result["ok"])
                 self.assertNotIn("checkCompleted", result)
+
+
+class EngineOutboundTests(unittest.TestCase):
+    def probe(self, *replies):
+        self.run = Mock(side_effect=[subprocess.CompletedProcess([], code, body)
+                                     for code, body in replies])
+        with patch.multiple(engine, tool=lambda name: name, run=self.run, time=Mock()):
+            engine.outbound_ready({"proxyNamespace": "proxy-test"}, 3100, "fixture")
+
+    def test_outbound_uses_successive_budgets_and_stops_on_first_valid_response(self):
+        self.probe((28, b'{"delay":1}'), (0, b'{}'), (0, b'{"delay":8001}'))
+        self.assertEqual(self.run.call_count, 3)
+        for request, seconds in zip(self.run.call_args_list, (8, 12, 18)):
+            command, = request.args
+            self.assertEqual(command[:-1], ["nsenter", "--net=/run/netns/proxy-test", "--",
+                                            "curl", "--config", "-"])
+            self.assertTrue(command[-1].startswith("http://127.0.0.1:3100/proxies/GLOBAL/delay?"))
+            self.assertTrue(command[-1].endswith(f"&timeout={seconds * 1000}"))
+            self.assertIn(f"max-time = {seconds + 1}\n".encode(), request.kwargs["data"])
+            self.assertNotIn("fixture", " ".join(command))
+        self.probe((0, b'{"delay":0}'))
+        self.assertEqual(self.run.call_count, 1)
+
+    def test_outbound_exhaustion_rejects_malformed_or_negative_delay(self):
+        for replies in (((0, b'{"delay":true}'), (0, b'{"delay":-1}'), (0, b'{"delay":"20"}')),
+                        ((0, b'[]'), (0, b'not-json'), (28, b'{"delay":2}'))):
+            with self.subTest(replies=replies):
+                with self.assertRaisesRegex(engine.Error, "^proxy_outbound_unavailable$"):
+                    self.probe(*replies)
+                self.assertEqual(self.run.call_count, 3)
+
+
+class EngineCommitTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        self.path = root / "candidate"
+        self.path.write_bytes(b"{}")
+        self.manifest = dict(instanceId="instance", resourceTag="tag", runtimeEpoch="a" * 64,
+                             manifestDigest="b" * 64, paths={"config": str(root / "config")},
+                             users={"proxy": "fixture"})
+        self.owner = dict(phase="applied-pending", appliedGeneration=6, activeCandidate="a",
+                          previous=dict(name="a", generation=6),
+                          candidate=dict(name="b", generation=7, path=str(self.path),
+                                         sha256=hashlib.sha256(b"{}").hexdigest()))
+        self.io = Mock()
+        names = ("candidate_config", "checked_process", "health", "status", "stop", "os", "pwd",
+                 "atomic", "save_owner", "configure", "activate", "quarantine", "run")
+        mocks = patch.multiple(engine, **{name: getattr(self.io, name) for name in names})
+        mocks.start()
+        self.addCleanup(mocks.stop)
+        self.io.candidate_config.return_value = ({}, 1001, 1002, 1003, "fixture", False, True)
+        self.io.checked_process.return_value = dict(generation=7, candidate="b")
+        self.io.pwd.getpwnam.return_value.pw_gid = 100
+        self.io.status.return_value = dict(self.manifest, ok=True, structuralApplied=True,
+                                           phase="active", generation=7)
+
+    def commit(self):
+        engine.apply(self.manifest, self.owner, commit=True, expected_generation=7)
+
+    def tearDown(self):
+        # A commit must not reset measured counters or reinstall any rules.
+        for operation in (self.io.configure, self.io.activate, self.io.quarantine, self.io.run):
+            operation.assert_not_called()
+
+    def assert_rejected(self, reason):
+        before = copy.deepcopy(self.owner)
+        with self.assertRaisesRegex(engine.Error, f"^{reason}$"):
+            self.commit()
+        self.assertEqual(self.owner, before)
+        for operation in (self.io.stop, self.io.os.replace, self.io.atomic, self.io.save_owner):
+            operation.assert_not_called()
+
+    def test_commit_validates_and_promotes_only_once_without_replacing_rules(self):
+        self.commit()
+        self.assertEqual(self.owner, dict(phase="applied", appliedGeneration=7, activeCandidate="b",
+                                          candidate=None, previous=None))
+        self.io.checked_process.assert_called_once_with(
+            self.manifest, engine.proc_path(self.manifest, "pending-process"), 7, "b")
+        self.io.health.assert_called_once_with(
+            self.manifest, None, (1001, 1002, 1003), "fixture", False, True,
+            dict(stateName="pending-process", generation=7, candidate="b"))
+        self.io.status.assert_called_once_with(self.manifest, self.owner, expected_generation=7)
+        self.io.stop.assert_called_once_with(self.manifest, "process")
+        self.io.os.replace.assert_called_once_with(
+            engine.proc_path(self.manifest, "pending-process"), engine.proc_path(self.manifest, "process"))
+        self.io.atomic.assert_called_once_with(Path(self.manifest["paths"]["config"]), b"{}", 0o640, 0, 100)
+        self.io.save_owner.assert_called_once_with(self.manifest, self.owner)
+        self.io.reset_mock()
+        self.assert_rejected("ipc_request_invalid")
+
+    def test_commit_requires_pending_generation_health_and_unchanged_config(self):
+        with patch.dict(self.owner, phase="applied"):
+            self.assert_rejected("apply_not_pending")
+        with patch.dict(self.owner["candidate"], generation=8):
+            self.assert_rejected("ipc_request_invalid")
+        with patch.dict(self.owner["candidate"], sha256="f" * 64):
+            self.assert_rejected("config_digest_mismatch")
+        self.io.health.assert_not_called()
+        self.io.health.side_effect = engine.Error("process_identity_mismatch")
+        self.assert_rejected("process_identity_mismatch")
+        self.io.status.assert_not_called()
+
+    def test_commit_requires_live_structural_proof_bound_to_this_manifest(self):
+        for key, value in (("ok", False), ("phase", "quarantined"), ("structuralApplied", False),
+                           ("generation", 6), ("instanceId", "other"), ("resourceTag", "other"),
+                           ("runtimeEpoch", "c" * 64), ("manifestDigest", "d" * 64)):
+            with self.subTest(key=key), patch.dict(self.io.status.return_value, {key: value}):
+                self.assert_rejected("engine_structure_mismatch")
 
 
 if __name__ == "__main__":

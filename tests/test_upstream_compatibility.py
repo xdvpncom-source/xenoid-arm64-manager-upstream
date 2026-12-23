@@ -631,18 +631,34 @@ class BuildCompatibility(unittest.TestCase):
             previous = json.loads(raw)
             actual = {row['path']: row['after'] for row in previous['files']}
             additions = [r for r in current['files'] if r['path'] not in actual]
-            self.assertEqual({r['path'] for r in additions}, paths)
+            self.assertEqual({r['path'] for r in additions}, paths | guard.RECOVERY_ADDITIONS)
             actual.update({r['path']: r['before'] for r in additions})
             self.assertEqual(guard.previous_files(current, actual)[1], pin)
             for row in additions:
                 self.assertIsNone(guard.previous_files(current, {**actual, row['path']: row['after']}))
+
+    def test_recovery_upgrade_requires_exact_parent_and_stock_new_inputs(self):
+        guard = load('recovery_predecessor', 'upstream-compatibility.py')
+        current, _ = guard.load_manifest()
+        parent = guard.recovery_parent(current)
+        expected = 'd579bb7c1d967342be5603fd9bd880967f61989a44d072edc2cee823471d25a0'
+        self.assertEqual(guard.digest(guard.canonical(parent)), expected)
+        actual = {r['path']: r['before'] for r in current['files']}
+        actual.update({r['path']: r['after'] for r in parent['files']})
+        self.assertEqual(guard.previous_files(current, actual)[1], expected)
+        for row in current['files']:
+            path = row['path']
+            self.assertIsNone(guard.previous_files(current, {**actual, path: '0' * 64}))
+            if row['after'] != actual[path]:
+                self.assertIsNone(guard.previous_files(current, {**actual, path: row['after']}))
 
     def test_proxy_proof_predecessor_requires_both_exact_original_sources(self):
         guard = load('profile_predecessor', 'upstream-compatibility.py')
         current, _ = guard.load_manifest()
         client = 'src/xenoid/daemon_client.py'
         controller = 'src/xenoid/proxy_controller.py'
-        actual = {row['path']: row['after'] for row in current['files']}
+        actual = {row['path']: row['before'] for row in current['files']}
+        actual.update({r['path']: r['after'] for r in guard.recovery_parent(current)['files']})
         actual[controller] = '572b6fc27399bf4559b411d2c7a350b96c4d800087e641c840cc800f7855dd43'
         actual[client] = '9b09063219bbe7705dd73f8e943103f0780947b77fa697002be52c6dc6023005'
         self.assertEqual(guard.previous_files(current, actual)[1],

@@ -1,3 +1,516 @@
+diff --git a/src/xenoid/cli/parser.py b/src/xenoid/cli/parser.py
+index b24f2e8..151e6e6 100644
+--- a/src/xenoid/cli/parser.py
++++ b/src/xenoid/cli/parser.py
+@@ -2,7 +2,8 @@
+ from __future__ import annotations
+
+ import argparse
+-from typing import Any, Optional
++from contextlib import ExitStack, contextmanager
++from typing import Any, Iterator, Optional
+
+ from .. import __version__
+ from ..artifacts import ALL_TARGETS
+@@ -899,6 +900,25 @@ def _reject_unrelated_regeneration_mutation(args: argparse.Namespace) -> Optiona
+     }
+
+
++@contextmanager
++def _proxy_observation(args: argparse.Namespace, locks: ExitStack) -> Iterator[None]:
++    """Release only this CLI's lock while a proven route awaits an Android probe."""
++    binding = (args.context, args.lease, args.config)
++    locks.close()
++    args._operation_lock_held = False
++    try:
++        yield
++    finally:
++        locks.enter_context(_pkg().cli_operation_lock(args))
++        args._operation_lock_held = True
++        _pkg()._refresh_instance_under_lock(args)
++        if binding != (args.context, args.lease, args.config):
++            raise InstanceError("instance_identity_mismatch", "instance changed during proxy check")
++        if _pkg()._reject_unrelated_regeneration_mutation(args) is not None:
++            raise InstanceError("device_regeneration_pending", "regeneration during proxy check")
++        _pkg().SnapshotStore.assert_runtime_mutation_allowed(_pkg().runtime(args))
++
++
+ def main(argv: Optional[list[str]] = None) -> int:
+     parser = _pkg().build_parser()
+     args = parser.parse_args(argv)
+@@ -951,7 +971,8 @@ def main(argv: Optional[list[str]] = None) -> int:
+                     "instance identity changed during an operation",
+                 )
+         if _pkg()._command_mutates_instance(args):
+-            with _pkg().cli_operation_lock(args):
++            with ExitStack() as locks:
++                locks.enter_context(_pkg().cli_operation_lock(args))
+                 _pkg()._refresh_instance_under_lock(args)
+                 args._operation_lock_held = True
+                 blocked = _pkg()._reject_unrelated_regeneration_mutation(args)
+@@ -967,6 +988,8 @@ def main(argv: Optional[list[str]] = None) -> int:
+                     if args.top_command not in {"up", "snapshot"} and not is_prune_backups:
+                         _pkg().SnapshotStore.assert_runtime_mutation_allowed(manager)
+                     manager.migrate_legacy_token_state()
++                if args.top_command == "proxy" and args.func is _pkg().cmd_proxy_status and args.check:
++                    args._proxy_observation = lambda: _proxy_observation(args, locks)
+                 return int(args.func(args))
+         return int(args.func(args))
+     except InstanceError as exc:
+diff --git a/src/xenoid/cli/features.py b/src/xenoid/cli/features.py
+index e105868..dfbe245 100644
+--- a/src/xenoid/cli/features.py
++++ b/src/xenoid/cli/features.py
+@@ -617,6 +617,7 @@ def _call_proxy_controller(
+     operation: Callable[[ProxyController], dict[str, Any]],
+     *,
+     require_bootstrap: bool = True,
++    diagnostic: bool = False,
+ ) -> dict[str, Any]:
+     try:
+         manager = _pkg().runtime(args)
+@@ -628,14 +629,21 @@ def _call_proxy_controller(
+                 or reconciled.get("controlReady") is not True
+             ):
+                 return _pkg()._proxy_failure(_pkg()._bootstrap_error(reconciled))
++        client = _pkg().daemon(args, manager)
+         controller = _pkg().ProxyController(
+             args.context,
+             args.config,
+             args.lease,
+             manager,
+-            _pkg().daemon(args, manager),
++            client,
+         )
+-        result = operation(controller)
++        result = None
++        if diagnostic:
++            result = manager.check_running_proxy(
++                client, controller, observation=getattr(args, "_proxy_observation", None),
++            )
++        if result is None:
++            result = operation(controller)
+     except InstanceError as exc:
+         return _pkg()._proxy_failure(exc.code)
+     except Exception:
+@@ -830,6 +838,7 @@ def cmd_proxy_status(args: argparse.Namespace) -> int:
+     result = _pkg()._call_proxy_controller(
+         args,
+         lambda controller: controller.status(check=args.check),
++        diagnostic=args.check,
+     )
+     return _pkg()._emit_proxy_result(result, args, view="proxy_status")
+
+diff --git a/runtime/engine/xenoid-proxy-agent.py b/runtime/engine/xenoid-proxy-agent.py
+index 17999d4..563487a 100755
+--- a/runtime/engine/xenoid-proxy-agent.py
++++ b/runtime/engine/xenoid-proxy-agent.py
+@@ -47,6 +47,9 @@ MAX_SOURCE_BYTES = 1024 * 1024
+ MAX_WORKER_BYTES = 10 * 1024 * 1024
+ POLL_SECONDS = 3.0
+ REFRESH_SECONDS = 300.0
++LOCAL_CHECK_SECONDS = 20.0
++RETRY_DELAYS = (5.0, 15.0, 60.0)
++PROBE_ERRORS = frozenset({"probe_timeout", "probe_failed", "proxy_outbound_unavailable"})
+ ROOT_TIMEOUT = 30.0
+ WORKER_TIMEOUT = 45.0
+ ANDROID_PROBE_TIMEOUT_MS = 45_000
+@@ -631,7 +634,11 @@ def _run_root(action: str, _manifest_path: Path, payload: bytes | None = None) -
+     method = {"apply": "apply", "off": "off", "prepare": "prepare", "quarantine": "quarantine"}.get(action)
+     if method is None or payload is not None:
+         raise AgentFailure("agent_internal_error")
+-    client.call(method, {"target": "candidate", "commit": False} if method == "apply" else {})
++    if method == "apply":
++        # Candidate staging includes the engine's bounded outbound checks.
++        client.call(method, {"target": "candidate", "commit": False}, timeout=85.0)
++    else:
++        client.call(method, {})
+     return {"ok": True}
+
+
+@@ -1492,6 +1499,19 @@ def _report_status(
+     channel.call("report", report)
+
+
++def _require_active(live: dict[str, Any], generation: int) -> None:
++    if live["generation"] != generation:
++        raise AgentFailure("agent_stale")
++    if live["phase"] != "active" or live["structuralApplied"] is not True:
++        code = {
++            "active": "engine_process_failed",
++            "applying": "apply_not_pending",
++            "quarantined": "engine_quarantined",
++            "off": "engine_unexpected_off",
++        }.get(live["phase"], "engine_structure_mismatch")
++        raise AgentFailure(code)
++
++
+ def _probe_data_plane(
+     channel: DaemonChannel,
+     desired: dict[str, Any],
+@@ -1523,12 +1543,19 @@ def _probe_data_plane(
+         or (error_code != "" and not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", error_code))
+     ):
+         raise ChannelAuthenticationFailure("agent_channel_auth_failed")
+-    if error_code:
+-        raise AgentFailure(error_code)
+     udp_allowed = desired["source"]["udpAllowed"]
+     ipv6_allowed = desired["source"].get("ipv6Allowed", True)
+     if not isinstance(ipv6_allowed, bool):
+         raise AgentFailure("data_plane_unverified")
++    if error_code:
++        # A response on a deliberately blocked path is a policy violation,
++        # even when another leg of the same diagnostic timed out.
++        if error_code in PROBE_ERRORS and (
++            (not udp_allowed and (capabilities["v4UdpProxy"] or capabilities["v6UdpProxy"]))
++            or (not ipv6_allowed and any(capabilities[k] for k in CAPABILITY_KEYS if k.startswith("v6")))
++        ):
++            raise AgentFailure("data_plane_unverified")
++        raise AgentFailure(error_code)
+     policy_matches = (
+         capabilities["v4DnsProxy"]
+         and capabilities["v4TcpProxy"]
+@@ -1542,16 +1569,7 @@ def _probe_data_plane(
+
+     after = _live_status(manifest, manifest_path)
+     expected = desired["generation"] if expected_generation is None else expected_generation
+-    if after["generation"] != expected:
+-        raise AgentFailure("agent_stale")
+-    if not after["structuralApplied"]:
+-        code = {
+-            "active": "engine_process_failed",
+-            "applying": "apply_not_pending",
+-            "quarantined": "engine_quarantined",
+-            "off": "engine_unexpected_off",
+-        }.get(after["phase"], "engine_structure_mismatch")
+-        raise AgentFailure(code)
++    _require_active(after, expected)
+     for capability in CAPABILITY_KEYS:
+         counter_prefix = capability[:-len("Proxy")]
+         udp_blocked = "Udp" in capability and not udp_allowed
+@@ -1594,42 +1612,35 @@ def _run(
+     metadata: dict[str, tuple[str, str]] = {}
+     floor = max(manifest["generation"], initial["generation"])
+     last_seen = floor
+-    active_generation = initial["generation"] if initial["structuralApplied"] else -1
++    # A structural snapshot at startup is not an Android probe receipt.
++    active_generation = -1
+     active_digest = ""
+     active_nodes: list[str] = []
+     active_selected = ""
+-    verified_old = False
+-    last_refresh = 0.0
++    last_refresh = last_local_check = 0.0
+     last_check = 0
+-    retry_generation = -1
+-    retry_count = 0
+     retry_at = 0.0
++    retry_count = 0
+     retry_error = ""
++    retry_probe = False
++
++    def forget_route() -> None:
++        nonlocal active_generation, active_digest, active_nodes, active_selected
++        active_generation, active_digest, active_nodes, active_selected = -1, "", [], ""
++
+     try:
+         while not _STOP:
+             desired = _desired(channel, manifest, floor)
+-            generation = desired["generation"]
+-            if verified_old:
+-                _write_health(manifest, "ready", active_generation)
+-            if generation < last_seen or desired["checkId"] < last_check:
++            generation, check_id = desired["generation"], desired["checkId"]
++            if generation < last_seen or check_id < last_check:
+                 raise ChannelAuthenticationFailure("agent_stale")
+             _engine().generation = generation
+-            now = time.monotonic()
+-            candidate_due = (
+-                generation != active_generation
+-                and (generation != retry_generation or now >= retry_at)
+-            )
+-            changed = generation != last_seen or candidate_due
+-            if retry_generation == generation and now < retry_at:
+-                _write_health(
+-                    manifest,
+-                    "error" if verified_old else "quarantined",
+-                    generation,
+-                    retry_error,
+-                )
+-            refresh_due = desired["enabled"] and now - last_refresh >= REFRESH_SECONDS
+-            check_due = desired["checkId"] > last_check
+-            last_seen = generation
++            new_check = (generation, check_id) != (last_seen, last_check)
++            if new_check or not desired["enabled"]:
++                retry_count, retry_at, retry_error, retry_probe = 0, 0.0, "", False
++            if generation != last_seen or not desired["enabled"]:
++                forget_route()
++            last_seen, last_check = generation, check_id
+
+             if not desired["enabled"]:
+                 live = _live_status(manifest, manifest_path)
+@@ -1646,29 +1657,34 @@ def _run(
+                 live.update({"generation": generation, "selectedNode": "", "nodeCount": 0, "nodes": []})
+                 _report_status(channel, desired, live)
+                 _write_health(manifest, "disabled", generation)
+-                active_generation, active_digest, active_nodes, active_selected = generation, "", [], ""
+-                verified_old = False
+-                last_check = desired["checkId"]
+-                retry_generation, retry_count, retry_at, retry_error = -1, 0, 0.0, ""
+                 time.sleep(POLL_SECONDS)
+                 continue
+
+-            if desired["source"] is None:
+-                _quarantine(manifest_path)
+-                _report_failure(channel, desired, "source_invalid", True)
+-                _write_health(manifest, "quarantined", generation, "source_invalid")
+-                active_generation, active_digest, active_nodes, active_selected = -1, "", [], ""
+-                verified_old = False
+-                time.sleep(POLL_SECONDS)
++            now = time.monotonic()
++            active = generation == active_generation
++            waiting = now < retry_at
++            audit_due = active and now - last_local_check >= LOCAL_CHECK_SECONDS
++            check_due = active and not waiting and (new_check or retry_probe)
++            refresh_due = not waiting and not check_due and (
++                not active or bool(retry_error) or now - last_refresh >= REFRESH_SECONDS
++            )
++            if not (audit_due or check_due or refresh_due):
++                if waiting:
++                    _write_health(manifest, "error" if active else "quarantined", generation, retry_error)
++                    time.sleep(min(POLL_SECONDS, retry_at - now))
++                else:
++                    _write_health(manifest, "ready", generation)
++                    time.sleep(POLL_SECONDS)
+                 continue
+
+-            if changed or refresh_due:
+-                _write_health(manifest, "applying", generation)
+-                candidate_staged = False
+-                had_verified_old = verified_old
+-                report_nodes: list[str] = []
+-                report_selected = ""
+-                try:
++            candidate_staged = False
++            probing = False
++            report_nodes, report_selected = active_nodes, active_selected
++            try:
++                if desired["source"] is None:
++                    raise AgentFailure("source_invalid")
++                if refresh_due:
++                    _write_health(manifest, "applying", generation)
+                     if _live_status(manifest, manifest_path)["phase"] == "off":
+                         _run_root("prepare", manifest_path)
+                     _validate_binary(ENGINE_BINARY, manifest["engine"]["binarySha256"])
+@@ -1697,145 +1713,76 @@ def _run(
+                             "generation": generation, "config": compiled["config"],
+                         }
+                         _run_root("write-config", manifest_path, _canonical(candidate))
+-                        if retry_generation != generation:
+-                            _report_staging(channel, desired)
++                        _report_staging(channel, desired)
+                         candidate_staged = True
++                        _write_health(manifest, "applying", generation)
+                         _run_root("apply", manifest_path)
+-                    elif not check_due and verified_old:
+-                        last_refresh = time.monotonic()
+-                        _write_health(manifest, "ready", generation)
+-                        continue
+-                    before = _live_status(manifest, manifest_path)
+-                    if before["generation"] != generation or not before["structuralApplied"]:
+-                        raise AgentFailure("data_plane_unverified")
+-                    before.update({"selectedNode": selected, "nodeCount": len(nodes), "nodes": nodes})
+-                    if not (check_due or candidate_staged):
+-                        raise AgentFailure("data_plane_unverified")
++                    last_refresh = time.monotonic()
++
++                # Revalidate the actual route even on an unchanged 300 s
++                # source refresh. Local audits never issue network probes.
++                before = _live_status(manifest, manifest_path)
++                _require_active(before, generation)
++                last_local_check = time.monotonic()
++                if candidate_staged or check_due or (refresh_due and retry_error):
++                    _write_health(manifest, "applying", generation)
++                    before.update({"selectedNode": report_selected, "nodeCount": len(report_nodes), "nodes": report_nodes})
++                    probing = True
+                     live = _probe_data_plane(channel, desired, manifest, manifest_path, before)
++                    probing = False
+                     if candidate_staged:
+                         _commit_candidate()
+-                    live.update({"selectedNode": selected, "nodeCount": len(nodes), "nodes": nodes})
+-                    _report_status(channel, desired, live)
+-                    active_generation, active_digest = generation, config_digest
+-                    active_nodes, active_selected = list(nodes), selected
+-                    verified_old = True
+-                    last_refresh = time.monotonic()
+-                    last_check = desired["checkId"]
+-                    retry_generation, retry_count, retry_at, retry_error = -1, 0, 0.0, ""
+-                    _write_health(manifest, "ready", generation)
+-                except ChannelAuthenticationFailure:
+-                    raise
+-                except AgentFailure as exc:
+-                    restored_active = False
+-                    report_failure = (
+-                        retry_generation != generation
+-                        or desired["checkId"] > last_check
+-                    )
+-                    if had_verified_old:
+-                        try:
+-                            if candidate_staged:
+-                                _rollback_previous()
+-                            restored_before = _live_status(manifest, manifest_path)
+-                            if (
+-                                restored_before["generation"] != active_generation
+-                                or not restored_before["structuralApplied"]
+-                            ):
+-                                raise AgentFailure("data_plane_unverified")
+-                            restored_before.update({
+-                                "selectedNode": active_selected,
+-                                "nodeCount": len(active_nodes),
+-                                "nodes": active_nodes,
+-                            })
+-                            restored = _probe_data_plane(
+-                                channel,
+-                                desired,
+-                                manifest,
+-                                manifest_path,
+-                                restored_before,
+-                                expected_generation=active_generation,
+-                            )
+-                            restored.update({
+-                                "selectedNode": active_selected,
+-                                "nodeCount": len(active_nodes),
+-                                "nodes": active_nodes,
+-                            })
+-                            # Bind failure to the rejected desired generation while
+-                            # proving and releasing quarantine for the restored LKG.
+-                            if report_failure:
+-                                _report_status(
+-                                    channel, desired, restored, error_code=exc.code)
+-                            restored_active = True
+-                            verified_old = True
+-                            last_check = desired["checkId"]
+-                        except ChannelAuthenticationFailure:
+-                            raise
+-                        except AgentFailure:
+-                            _quarantine(manifest_path)
+-                    else:
+-                        try:
+-                            if candidate_staged:
+-                                _rollback_previous()
+-                            else:
+-                                _quarantine(manifest_path)
+-                        except AgentFailure:
+-                            _quarantine(manifest_path)
+-                        verified_old = False
+-                    if not verified_old:
+-                        active_generation, active_digest, active_nodes, active_selected = -1, "", [], ""
+-                    if not restored_active and report_failure:
+-                        _report_failure(
+-                            channel,
+-                            desired,
+-                            exc.code,
+-                            True,
+-                            nodes=report_nodes,
+-                            selected_node=report_selected,
+-                        )
+-                    if report_failure:
+-                        last_check = desired["checkId"]
+-                    _write_health(
+-                        manifest,
+-                        "error" if verified_old else "quarantined",
+-                        generation,
+-                        exc.code,
+-                    )
+-                    last_refresh = time.monotonic()
+-                    if retry_generation != generation:
+-                        retry_generation, retry_count = generation, 0
+-                    retry_error = exc.code
+-                    retry_count = min(retry_count + 1, 4)
+-                    retry_at = time.monotonic() + (5.0, 15.0, 60.0, 60.0)[retry_count - 1]
+-            elif check_due and verified_old and active_generation == generation:
+-                try:
+-                    before = _live_status(manifest, manifest_path)
+-                    if before["generation"] != generation:
+-                        raise AgentFailure("agent_stale")
+-                    if not before["structuralApplied"]:
+-                        code = {
+-                            "active": "engine_process_failed",
+-                            "applying": "apply_not_pending",
+-                            "quarantined": "engine_quarantined",
+-                            "off": "engine_unexpected_off",
+-                        }.get(before["phase"], "engine_structure_mismatch")
+-                        raise AgentFailure(code)
+-                    before.update({
+-                        "selectedNode": active_selected, "nodeCount": len(active_nodes), "nodes": active_nodes,
+-                    })
+-                    live = _probe_data_plane(channel, desired, manifest, manifest_path, before)
+-                    live.update({
+-                        "selectedNode": active_selected, "nodeCount": len(active_nodes), "nodes": active_nodes,
+-                    })
++                        candidate_staged = False
++                    live.update({"selectedNode": report_selected, "nodeCount": len(report_nodes), "nodes": report_nodes})
+                     _report_status(channel, desired, live)
+-                    verified_old = True
+-                    last_check = desired["checkId"]
++                    if refresh_due:
++                        active_generation, active_digest = generation, config_digest
++                        active_nodes, active_selected = report_nodes, report_selected
++                    last_local_check = time.monotonic()
++                    retry_count, retry_at, retry_error, retry_probe = 0, 0.0, "", False
++                # A successful audit during backoff cannot clear a failed probe.
++                if retry_error:
++                    _write_health(manifest, "error", generation, retry_error)
++                else:
+                     _write_health(manifest, "ready", generation)
+-                except ChannelAuthenticationFailure:
+-                    raise
+-                except AgentFailure as exc:
+-                    if not verified_old:
+-                        _quarantine(manifest_path)
+-                    _report_failure(channel, desired, exc.code, not verified_old)
+-                    _write_health(manifest, "error" if verified_old else "quarantined", generation, exc.code)
++            except ChannelAuthenticationFailure:
++                raise
++            except AgentFailure as exc:
++                code = exc.code
++                retain = active and code in PROBE_ERRORS and (probing or candidate_staged)
++                if candidate_staged:
++                    try:
++                        _rollback_previous()
++                    except ChannelAuthenticationFailure:
++                        raise
++                    except AgentFailure as rollback:
++                        code, retain = rollback.code, False
++                if retain:
++                    # Only a previously proven route, still live on this
++                    # generation, can survive a temporary upstream outage.
++                    try:
++                        _require_active(_live_status(manifest, manifest_path), generation)
++                        last_local_check = time.monotonic()
++                    except ChannelAuthenticationFailure:
++                        raise
++                    except AgentFailure as audit:
++                        code, retain = audit.code, False
++                if not retain:
++                    forget_route()
++                    _run_root("quarantine", manifest_path)
++                if code == "stale_probe":
++                    # The authenticated daemon superseded this request while
++                    # measuring. Never publish evidence for the old check.
++                    continue
++                _report_failure(
++                    channel, desired, code, not retain,
++                    nodes=report_nodes, selected_node=report_selected,
++                )
++                _write_health(manifest, "error" if retain else "quarantined", generation, code)
++                retry_probe = retain and not candidate_staged
++                retry_error = code
++                retry_count = min(retry_count + 1, len(RETRY_DELAYS))
++                retry_at = time.monotonic() + RETRY_DELAYS[retry_count - 1]
+             time.sleep(POLL_SECONDS)
+         return 0
+     finally:
 diff --git a/daemon/app/src/main/java/dev/xenoid/daemon/LocationIdentityManager.java b/daemon/app/src/main/java/dev/xenoid/daemon/LocationIdentityManager.java
 index a6a3a6d..1876e03 100644
 --- a/daemon/app/src/main/java/dev/xenoid/daemon/LocationIdentityManager.java
@@ -1441,10 +1954,11 @@ index 7106c920dcdca17c8699c90d3ecf59e87ed343a9..aba147e425d9bbecedd0b1103619c737
      def _statfs_fsid_container_exec(
          self,
 diff --git a/runtime/engine/xenoid-proxy-engine.py b/runtime/engine/xenoid-proxy-engine.py
-index 910279a269708a162a902e8e6ed6d9376d7efb78..b2056f620e36c44881ab4463efb60aa23c4cab79 100755
+index 910279a..60683aa 100755
 --- a/runtime/engine/xenoid-proxy-engine.py
 +++ b/runtime/engine/xenoid-proxy-engine.py
-@@ -914,21 +914,28 @@ def container_netns(m):
+@@ -913,23 +913,30 @@ def container_netns(m):
+  except Exception as exc:raise Error("runtime_identity_mismatch") from exc
   if runtime_inspect(m).get("State",{}).get("Pid")!=pid:raise Error("runtime_identity_mismatch")
   return pid,start,inode
 -def android_data_interface(base):
@@ -1489,11 +2003,148 @@ index 910279a269708a162a902e8e6ed6d9376d7efb78..b2056f620e36c44881ab4463efb60aa2
 + interface=android_data_interface(base,m)
   try:
    interface_index=integer(int(run([*base,"-o","link","show","dev",interface],capture=True,code="ipv6_unsupported").stdout.decode("ascii","strict").split(":",1)[0]),1,(1<<31)-1)
+  except (ValueError,IndexError,UnicodeError) as exc:raise Error("ipv6_unsupported") from exc
+@@ -1002,10 +1009,12 @@ def health(m,child,ports,secret,udp_allowed,ipv6_allowed=True,record=None):
+   time.sleep(.25)
+  raise Error("engine_health_failed")
+ def outbound_ready(m,controller_port,secret):
+- data=("silent\nfail\nmax-time = 8\n"+f'header = "Authorization: Bearer {secret}"\n').encode()
+- url=(f"http://127.0.0.1:{controller_port}/proxies/GLOBAL/delay"
+-      "?url=https%3A%2F%2Fcp.cloudflare.com%2Fgenerate_204&timeout=7000")
+- for _ in range(3):
++ # Give a slow provider more time on successive attempts. The HTTP client
++ # must outlive the internal probe, and the staging IPC bounds the whole job.
++ for seconds in (8,12,18):
++  data=(f"silent\nfail\nmax-time = {seconds+1}\n"+f'header = "Authorization: Bearer {secret}"\n').encode()
++  url=(f"http://127.0.0.1:{controller_port}/proxies/GLOBAL/delay"
++       f"?url=https%3A%2F%2Fcp.cloudflare.com%2Fgenerate_204&timeout={seconds*1000}")
+   response=run([*netns_command(m["proxyNamespace"]),tool("curl"),"--config","-",url],data=data,capture=True,check=False)
+   if not response.returncode:
+    try:delay=json.loads(response.stdout).get("delay")
+@@ -1057,7 +1066,12 @@ def apply(m,o,target="candidate",commit=False,expected_generation=None):
+  if commit:
+   if o["phase"]!="applied-pending" or not isinstance(o.get("candidate"),dict):raise Error("apply_not_pending")
+   meta=o["candidate"];path=Path(meta["path"]);_,tp,dp,cp,secret,udp_allowed,ipv6_allowed=candidate_config(m,path,meta["name"]);pending=checked_process(m,proc_path(m,"pending-process"),meta["generation"],meta["name"])
+-  configure(m,meta["name"],tp,dp,udp_allowed,ipv6_allowed);health(m,None,(tp,dp,cp),secret,udp_allowed,ipv6_allowed,{"stateName":"pending-process","generation":pending["generation"],"candidate":pending["candidate"]});activate(m,meta["name"])
++  # Staging already activated the rules measured by Android. Reinstalling
++  # them here would erase the counters and interrupt established connections.
++  if sha(path)!=meta["sha256"]:raise Error("config_digest_mismatch")
++  health(m,None,(tp,dp,cp),secret,udp_allowed,ipv6_allowed,{"stateName":"pending-process","generation":pending["generation"],"candidate":pending["candidate"]})
++  observed=status(m,o,expected_generation=meta["generation"])
++  if (observed.get("ok") is not True or observed.get("structuralApplied") is not True or observed.get("phase")!="active" or observed.get("generation")!=meta["generation"] or any(observed.get(key)!=m[key] for key in ("instanceId","resourceTag","runtimeEpoch","manifestDigest"))):raise Error("engine_structure_mismatch")
+   config_path=Path(m["paths"]["config"]);candidate_bytes=path.read_bytes();proxy_user=pwd.getpwnam(m["users"]["proxy"])
+   stop(m,"process");os.replace(proc_path(m,"pending-process"),proc_path(m,"process"));atomic(config_path,candidate_bytes,0o640,0,proxy_user.pw_gid)
+   o["appliedGeneration"],o["activeCandidate"]=meta["generation"],meta["name"];o["candidate"]=o["previous"]=None;o["phase"]="applied";save_owner(m,o);return
+@@ -1552,7 +1566,9 @@ def serve(m,listener):
+    if json.dumps(request,ensure_ascii=True,sort_keys=True,separators=(",",":")).encode()!=packet:raise Error("ipc_request_invalid")
+    exact(request,("schema","method","instanceId","resourceTag","runtimeEpoch","manifestDigest","generation","body"),"ipc_request_invalid")
+    if request["schema"]!=IPC_SCHEMA or any(request[key]!=m[key] for key in ("instanceId","resourceTag","runtimeEpoch","manifestDigest")):raise Error("ipc_identity_mismatch")
+-   method=request["method"];_REQUEST_DEADLINE=time.monotonic()+25
++   method=request["method"]
++   staging=method=="apply" and request["body"]=={"target":"candidate","commit":False}
++   _REQUEST_DEADLINE=time.monotonic()+(80 if staging else 25)
+    if method!="daemonRequest":lock_fd=request_lock()
+    manifest=load_manifest(str(m["_path"]))
+    if any(request[key]!=manifest[key] for key in ("instanceId","resourceTag","runtimeEpoch","manifestDigest")):raise Error("ipc_identity_mismatch")
 diff --git a/src/xenoid/backend/proxy.py b/src/xenoid/backend/proxy.py
-index ccd30c1b8725c8089f5729623a119443130651f1..2435907819b2b37dbd8852193769cbd80cb5c321 100644
+index ccd30c1..93fb5f6 100644
 --- a/src/xenoid/backend/proxy.py
 +++ b/src/xenoid/backend/proxy.py
-@@ -1392,9 +1392,10 @@ class ProxyMixin:
+@@ -1,6 +1,7 @@
+ # SPDX-License-Identifier: GPL-3.0-or-later
+ from __future__ import annotations
+
++from contextlib import nullcontext
+ from pathlib import Path
+ import base64
+ import hashlib
+@@ -124,6 +125,84 @@ class ProxyMixin:
+             for index in range(len(source)):
+                 source[index] = 0
+
++    def check_running_proxy(
++        self, client: Any, controller: Any, *, observation: Any = None,
++    ) -> Optional[dict[str, Any]]:
++        """Check an existing proven route without reinstalling it on an outage.
++
++        For first installation or changed topology return None to run full
++        convergence. An unavailable provider never counts as a successful check.
++        """
++        from .observe import _active_proxy_matches
++        from ..daemon_client import PROXY_TRANSIENT_ERRORS, wait_for_proxy_check
++        from ..proxy_controller import _completed_check
++
++        with controller._mutation_scope():
++            previous = client.proxy_status()
++            if previous.get("ok") is not True or not _completed_check(previous):
++                return None
++            boot = client.bootstrap_status()
++            if not _active_proxy_matches(self, self.proxy_engine_status(), previous, boot):
++                return None
++            epoch, generation = previous["runtimeEpoch"], previous["generation"]
++            check = client.proxy_check()
++            if check.get("ok") is not True:
++                return check
++            if check["generation"] != generation or check["checkId"] <= previous["checkId"]:
++                return self._proxy_failure("agent_stale")
++            # Only status reads may run outside the CLI operation lock. Never
++            # quarantine a replacement route if a lifecycle command intervened.
++            with observation() if observation is not None else nullcontext():
++                result = wait_for_proxy_check(
++                    client, expected_check_id=check["checkId"], expected_generation=generation,
++                    expected_runtime_epoch=epoch,
++                )
++            current = None
++            if observation is not None:
++                current = client.proxy_status()
++                if (
++                    current.get("ok") is not True or current.get("stateReadable") is not True
++                    or current.get("instanceId") != self.context.instance_id
++                    or current.get("enabled") is not True or current.get("configured") is not True
++                    or current.get("generation") != generation or current.get("runtimeEpoch") != epoch
++                    or current.get("checkId") != check["checkId"]
++                ):
++                    return self._proxy_failure("agent_stale")
++                if result.get("ok") is True:
++                    if not _completed_check(current):
++                        return self._proxy_failure("agent_stale")
++                    if _active_proxy_matches(
++                        self, self.proxy_engine_status(), current, client.bootstrap_status(),
++                    ):
++                        return dict(current, checkCompleted=True)
++                    result = self._proxy_failure("data_plane_unverified")
++            if result.get("ok") is True:
++                result = controller._confirm_committed(result, generation, epoch)
++                if result.get("ok") is True:
++                    return result
++            if result.get("code") in PROXY_TRANSIENT_ERRORS:
++                # Only keep the previous route if the agent retained it and the
++                # live host still proves its binding and monotonic counters.
++                if current is None:
++                    current = client.proxy_status()
++                report = current.get("report") or {}
++                if (
++                    current.get("ok") is True and current.get("stateReadable") is True
++                    and current.get("enabled") is True and current.get("configured") is True
++                    and current.get("instanceId") == self.context.instance_id
++                    and current.get("generation") == report.get("generation") == generation
++                    and current.get("runtimeEpoch") == epoch
++                    and current.get("checkId") == report.get("checkId") == check["checkId"]
++                    and report.get("phase") == "error" and report.get("dataPlaneVerified") is False
++                    and isinstance(report.get("errorCode"), str)
++                    and report["errorCode"] in PROXY_TRANSIENT_ERRORS
++                    and _active_proxy_matches(self, self.proxy_engine_status(), previous, boot)
++                ):
++                    return result
++            if result.get("code") not in {"agent_stale", "runtime_epoch_mismatch", "proxy_disabled"}:
++                self.proxy_quarantine(generation)
++            return result
++
+     def reconcile_proxy_desired(self) -> dict[str, Any]:
+         """Converge this instance's daemon desired state before runtime acceptance."""
+         try:
+@@ -1391,11 +1470,12 @@ class ProxyMixin:
+                     "runtime_identity_mismatch",
                      "ownership_mismatch",
                      "cleanup_incomplete",
 +                    "ipv6_unsupported",
@@ -1507,6 +2158,7 @@ index ccd30c1b8725c8089f5729623a119443130651f1..2435907819b2b37dbd8852193769cbd8
 +                # successfully before it can replace the installed control.
                  staged = self._proxy_stage_control_bundle(expected_digest)
                  quarantined = self._proxy_root_json(
+                     "quarantine",
 diff --git a/src/xenoid/backend/observe.py b/src/xenoid/backend/observe.py
 index ea73cd2767363b7e4524edad11d62790067c3f1d..b2abf3acef78ee996769837997cca94d9441777e 100644
 --- a/src/xenoid/backend/observe.py
@@ -1559,10 +2211,19 @@ index ea73cd2767363b7e4524edad11d62790067c3f1d..b2abf3acef78ee996769837997cca94d
              else "pending"
              if isinstance(proxy_daemon, Mapping)
 diff --git a/src/xenoid/daemon_client.py b/src/xenoid/daemon_client.py
-index 534425cb2d03efe8105efe806593d1e3d572850f..7c3ef65f95a2c43910d88ce9182bbe4b6a2635e3 100644
+index 534425c..97d4f6e 100644
 --- a/src/xenoid/daemon_client.py
 +++ b/src/xenoid/daemon_client.py
-@@ -670,8 +670,18 @@ def wait_for_proxy_check(
+@@ -27,6 +27,8 @@ PROXY_MAX_REQUEST_BYTES = 6 * 1024 * 1024 + 4096
+ PROXY_MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+ PROXY_MAX_SOURCE_BYTES = 1024 * 1024
+ PROXY_CHECK_TIMEOUT_SECONDS = 300.0
++PROXY_RETRY_GRACE_SECONDS = 180.0
++PROXY_TRANSIENT_ERRORS = frozenset(("probe_timeout", "probe_failed", "proxy_outbound_unavailable"))
+ KEYBOX_STATUS_TIMEOUT_SECONDS = 30.0
+ KEYBOX_MUTATION_TIMEOUT_SECONDS = 180.0
+
+@@ -670,8 +672,18 @@ def wait_for_proxy_check(
          return _proxy_failure("agent_stale")
 
      deadline = time.monotonic() + max(0.0, timeout)
@@ -1582,7 +2243,7 @@ index 534425cb2d03efe8105efe806593d1e3d572850f..7c3ef65f95a2c43910d88ce9182bbe4b
          if not status.get("ok"):
              return status
          if status.get("enabled") is not True:
-@@ -688,22 +698,29 @@ def wait_for_proxy_check(
+@@ -688,22 +700,39 @@ def wait_for_proxy_check(
              and report.get("checkId") == check_id
              and report.get("generation") == generation
          )
@@ -1595,6 +2256,16 @@ index 534425cb2d03efe8105efe806593d1e3d572850f..7c3ef65f95a2c43910d88ce9182bbe4b
 -                )
 -
          matching_probe = isinstance(probe, dict) and probe.get("checkId") == check_id
++        if (matching_probe and isinstance(probe.get("errorCode"), str)
++                and probe["errorCode"] in PROXY_TRANSIENT_ERRORS):
++            caps = probe.get("capabilities")
++            if (
++                not isinstance(caps, dict) or set(caps) != set(_PROXY_CAPABILITY_KEYS)
++                or any(type(value) is not bool for value in caps.values())
++                or (not status.get("udpAllowed") and (caps["v4UdpProxy"] or caps["v6UdpProxy"]))
++                or (not status.get("ipv6Allowed") and any(caps[k] for k in caps if k.startswith("v6")))
++            ):
++                return _proxy_failure("data_plane_unverified")
 +        transient = None
 +        for evidence in (report if matching_report else None, probe if matching_probe else None):
 +            error = evidence.get("errorCode") if evidence is not None else None
@@ -1602,15 +2273,15 @@ index 534425cb2d03efe8105efe806593d1e3d572850f..7c3ef65f95a2c43910d88ce9182bbe4b
 +                continue
 +            if not isinstance(error, str) or not _PROXY_ERROR_CODE.fullmatch(error):
 +                return _proxy_failure("data_plane_unverified")
-+            if error not in ("probe_timeout", "proxy_outbound_unavailable"):
++            if error not in PROXY_TRANSIENT_ERRORS:
 +                return _proxy_failure(error)
 +            transient = transient or error
 +        if transient:
-+            # The native agent already retries candidates after 5 and 15 seconds.
-+            # Observe the same check without restarting it or releasing egress.
++            # Cover the longer backoff and a slow Android probe. A new check,
++            # generation or epoch must still interrupt this single retry window.
 +            now = time.monotonic()
 +            if grace_end is None:
-+                grace_end = min(deadline, now + 65.0)
++                grace_end = min(deadline, now + PROXY_RETRY_GRACE_SECONDS)
 +                deadline = grace_end
 +            if now >= grace_end:
 +                return _proxy_failure(transient)
