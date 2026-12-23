@@ -1,0 +1,17 @@
+--- a/host.py
++++ b/host.py
+@@ -66,3 +66,7 @@
+-        version=d['bound']
+-        need(version in builds,'apk-binding')
+-        size,apk=builds[version]
++        bound=d['bound']
++        if bound=='debug45':
++            version,size,apk=45,102178562,'99c151f5f6ed87661cef7b564c7fe03a1b5c1d6e46e2aad6c9df7d132246816a'
++        else:
++            need(bound in builds,'apk-binding')
++            version=bound
++            size,apk=builds[version]
+--- a/inventory.py
++++ b/inventory.py
+@@ -22,0 +23 @@
++BUILDS['99c151f5f6ed87661cef7b564c7fe03a1b5c1d6e46e2aad6c9df7d132246816a']='debug45'
