@@ -1,0 +1,24 @@
+--- a/app.py
++++ b/app.py
+@@ -395 +395,3 @@
+-        return jsonify(control("script.assignments", script_filters("host_id", "device_id", "script_id")))
++        from vpn_health import attach_observations
++        result = control("script.assignments", script_filters("host_id", "device_id", "script_id"))
++        return jsonify(attach_observations(result))
+--- a/static/device-scripts.js
++++ b/static/device-scripts.js
+@@ -228,0 +229,10 @@
++  function androidRouteNote(net) {
++    const routes = { routed: 'مسیر پیش‌فرض دارد', blocked: 'در تونل مسدود است',
++      missing: 'مسیر پیش‌فرض ندارد', unknown: 'نامشخص' };
++    const grant = { allow: 'مجاز', deny: 'رد شده', ignore: 'غیرفعال', default: 'پیش‌فرض', unknown: 'نامشخص' };
++    const clock = new Date(net.observed * 1000).toISOString().slice(11, 19);
++    const validation = net.validated ? 'اعتبارسنجی اندروید ثبت شد' : 'اعتبارسنجی اندروید ثبت نشد';
++    return ['نمونهٔ ' + clock + ' UTC', 'مجوز VPN ' + grant[net.permission],
++            'IPv4 ' + routes[net.v4], 'IPv6 ' + routes[net.v6], validation].join(' · ');
++  }
++
+@@ -243,0 +254,3 @@
++      if (assignment.android_vpn) {
++        meta.append(make('small', 'field-hint', androidRouteNote(assignment.android_vpn)));
++      }

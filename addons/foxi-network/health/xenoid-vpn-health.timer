@@ -1,0 +1,10 @@
+[Unit]
+Description=Periodically refresh the read-only VPN observation
+
+[Timer]
+OnActiveSec=5s
+OnUnitInactiveSec=35s
+AccuracySec=2s
+
+[Install]
+WantedBy=timers.target
