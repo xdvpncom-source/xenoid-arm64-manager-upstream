@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import stat
 import tarfile
@@ -20,6 +21,8 @@ HOST = ('install.sh', 'install-toolchain.sh', 'scripts/repair-merged-lib64.py',
         'control/android_tun.py', 'control/android_webview.py', 'control/upstream_lifecycle.py', 'xenoid-fleet')
 RELEASE = HOST + ('install-controller.sh', 'control/install_upstream_panel.py',
                   'control/upstream_panel.py', 'control/upstream_worker.py',
+                  'control/apk_upload_progress.py', 'control/apk_progress/upload.js',
+                  'control/apk_progress/upload.css',
                   'control/upstream_regeneration.py', 'README.md', 'LICENSE')
 ORIGINAL = ('jobs.py', 'preview_remote.py', 'device_scripts.py')
 ADDED = ('upstream_panel.py', 'official-host.tar.gz', 'upstream_worker.py', 'upstream_regeneration.py')
@@ -253,7 +256,11 @@ def main():
     fd = os.open(args.controller_root, os.O_RDONLY | os.O_DIRECTORY)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        print(apply(args.controller_root, check=args.check, rollback=args.rollback))
+        progress = runpy.run_path(str(ROOT/'control/apk_upload_progress.py'))['managed']
+        with progress(args.controller_root, replace, check=args.check, rollback=args.rollback) as ui:
+            result = apply(args.controller_root, check=args.check, rollback=args.rollback)
+        print(result)
+        print(ui)
     finally:
         os.close(fd)
 

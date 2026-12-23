@@ -280,6 +280,14 @@ class Installer(unittest.TestCase):
             bridge.apply(self.root, rollback=True)
         self.assertEqual((self.root/"jobs.py").read_text(), "# later update\n")
 
+    def test_controller_archive_contains_its_upload_ui_dependencies(self):
+        names = {"control/apk_upload_progress.py", "control/apk_progress/upload.js",
+                 "control/apk_progress/upload.css"}
+        self.assertTrue(names.isdisjoint(bridge.HOST))
+        with tarfile.open(fileobj=io.BytesIO(bridge.archive(bridge.RELEASE)), mode="r:gz") as archive:
+            for name in names:
+                self.assertEqual(archive.extractfile(name).read(), (ROOT/name).read_bytes())
+
     def test_clean_host_package(self):
         self.assertIn("control/upstream_regeneration.py", bridge.RELEASE)
         self.assertIn("control/android_tun.py", bridge.HOST)
