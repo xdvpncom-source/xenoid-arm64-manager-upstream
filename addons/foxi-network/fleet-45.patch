@@ -1,0 +1,30 @@
+--- a/host.py
++++ b/host.py
+@@ -7 +7 @@
+-apk='0320afd0c11d51e4f0463a9edd5fd27cce1a1dd34121bf14adbeae792586849f'
++builds={32:(58314584,'0320afd0c11d51e4f0463a9edd5fd27cce1a1dd34121bf14adbeae792586849f'),45:(58368462,'c69710242057ce8edc18a6eb8af022fb5b0e32d4249e98cfd4acece1cc0c8cb4')}
+@@ -66 +66,3 @@
+-        need(d['bound'],'apk-binding')
++        version=d['bound']
++        need(version in builds,'apk-binding')
++        size,apk=builds[version]
+@@ -68 +70 @@
+-        uid=re.fullmatch('package:'+re.escape(pkg)+r' versionCode:32 uid:(\d+)',check)
++        uid=re.fullmatch('package:'+re.escape(pkg)+' versionCode:'+str(version)+r' uid:(\d+)',check)
+@@ -75,2 +77,2 @@
+-            need(s.st_size==58314584 and s.st_uid in (0,1000) and not s.st_mode&2,'apk-file')
+-            stamp=hashlib.sha256(str((cid,uid,paths,s.st_ino,s.st_ctime_ns)).encode()).hexdigest()
++            need(s.st_size==size and s.st_uid in (0,1000) and not s.st_mode&2,'apk-file')
++            stamp=hashlib.sha256(str((apk,cid,uid,paths,s.st_ino,s.st_ctime_ns)).encode()).hexdigest()
+@@ -81,0 +84 @@
++            a['verified_version']=version
+@@ -89 +92 @@
+-                        digest=hashlib.sha256(('foxi32-picker-v1:'+e.text).encode()).hexdigest()
++                        digest=hashlib.sha256(('foxi'+str(version)+'-picker-v1:'+e.text).encode()).hexdigest()
+--- a/inventory.py
++++ b/inventory.py
+@@ -21,0 +22 @@
++BUILDS={APP:32,'c69710242057ce8edc18a6eb8af022fb5b0e32d4249e98cfd4acece1cc0c8cb4':45}
+@@ -23 +24 @@
+- return [{**{k:d.get(k) for k in ('id','instance_id','resource_tag','container_id')},'bound':(d.get('assigned_apk') or {}).get('sha256')==APP}
++ return [{**{k:d.get(k) for k in ('id','instance_id','resource_tag','container_id')},'bound':BUILDS.get((d.get('assigned_apk') or {}).get('sha256'))}

@@ -1,0 +1,33 @@
+--- a/base.php
++++ b/base.php
+@@ -126 +126,2 @@
+-  if(($app['package']??null)==='com.foxivpn.company'&&in_array(32,$app['versions']??[],true)&&
++  if(($app['package']??null)==='com.foxivpn.company'&&
++     (in_array(32,$app['versions']??[],true)||in_array(45,$app['versions']??[],true))&&
+--- a/catalog.php
++++ b/catalog.php
+@@ -68,0 +69,7 @@
++   // Only these two verified builds use the per-install TCP profile.
++   $foxiVersion=$_POST['version']??'';
++   $foxiClient=$_POST['installation']??'';
++   $farmTcp=($_POST['package']??'')==='com.foxivpn.company'&&
++     in_array($foxiVersion,['32','45'],true)&&$result['mode']==='ray'&&
++     ($_POST['scope']??'')===''&&is_string($foxiClient)&&preg_match('/^[a-f0-9]{32}$/D',$foxiClient)&&
++     is_file('/etc/xdvpn/foxi32-tcp-only/'.hash('sha256','foxi'.$foxiVersion.'-picker-v1:'.$foxiClient));
+@@ -72 +79 @@
+-      $_POST['package']==='com.foxivpn.company'&&$_POST['version']==='32'&&
++      $_POST['package']==='com.foxivpn.company'&&($foxiVersion==='32'||$farmTcp)&&
+@@ -74 +81 @@
+-    // Foxi 32 rejects the entire picker if any timeout exceeds its limit.
++    // Both versions reject the entire picker if any timeout exceeds its limit.
+@@ -81,3 +88 @@
+-    $client = $_POST['installation'] ?? '';
+-    if (is_string($client) && preg_match('/^[a-f0-9]{32}$/D', $client) &&
+-        is_file('/etc/xdvpn/foxi32-tcp-only/'.hash('sha256','foxi32-picker-v1:'.$client))) {
++    if ($farmTcp) {
+@@ -88 +92,0 @@
+-     $picker['fast_batch'] = max(12,$picker['fast_batch']);
+@@ -101,0 +106,3 @@
++     if ($foxiVersion==='45' && !empty($result['routes']) && isset($_POST['ts'])) {
++      $result['recovery_until'] = min(time(), (int)$_POST['ts']) + 900;
++     }
