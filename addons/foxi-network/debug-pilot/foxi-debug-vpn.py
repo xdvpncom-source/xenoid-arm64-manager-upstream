@@ -393,6 +393,133 @@ class DebugVpnCheck:
         return True
 
 
+ANR_TITLE = "Application Not Responding: " + DEBUG_PACKAGE
+ANR_WAIT = "android:id/aerr_wait"
+
+
+def _anr_focus(focus):
+    """Only live, single-display WM focus, never history or a process suffix."""
+    lines = [line.strip() for line in focus.splitlines() if line.strip()]
+    current = [line for line in lines if line.startswith("mCurrentFocus=")]
+    apps = [line for line in lines if line.startswith("mFocusedApp=")]
+    if (len(current) != 1 or len(apps) > 1 or len(lines) != 1 + len(apps)
+            or license_in_focus(focus) or (apps and not re.fullmatch(
+                r"mFocusedApp=ActivityRecord\{[a-fA-F0-9]+ u0 " + re.escape(DEBUG_PACKAGE)
+                + r"/[.\w$]+[\s}].*", apps[0]))):
+        return None
+    hit = re.fullmatch(r"mCurrentFocus=Window\{([a-fA-F0-9]{1,32}) u0 " + re.escape(ANR_TITLE) + r"\}", current[0])
+    return hit[1] if hit else None
+
+
+def _anr_wait_target(cycle, token):
+    w = cycle.observe()
+    proof = cycle.paired_focus(w) if w else None
+    # Framework dialogs are TYPE_SYSTEM. SDK hierarchy_state only describes
+    # application windows, so require the actual focused Android root here.
+    if (not proof or proof["user"] != 0 or proof["display_id"] != 0 or proof["token"] != token
+            or proof["elapsed_seconds"] > 5 or w.get("truncated") is not False
+            or w["component"] != ANR_TITLE or w.get("package") != "android"):
+        return None
+    windows = w.get("windows", ())
+    roots = [r for r in windows if r.get("window_active") or r.get("window_focused")]
+    targets = [n for n in w.get("controls", ()) if n.get("resource_id") == ANR_WAIT]
+    if len(roots) != 1 or len(targets) != 1:
+        return None
+    root, button = roots[0], targets[0]
+    if (root.get("root_package") != "android" or root.get("root_node_present_in_XML") is not True
+            or root.get("window_type") != "TYPE_SYSTEM" or root.get("display_id") != 0
+            or root.get("window_active") is not True or root.get("window_focused") is not True
+            or type(root.get("window_layer")) is not int or type(root.get("window_id")) is not int
+            or button.get("package") != "android" or button.get("enabled") is not True
+            or button.get("clickable") is not True or any(button.get(k) != root[k] for k in
+                ("window_type", "display_id", "window_id", "window_layer", "window_active", "window_focused"))):
+        return None
+    box, area = bounds(button), bounds({"bounds": root.get("window_bounds")})
+    if not box or not area or not (area[0] <= box[0] < box[2] <= area[2] and area[1] <= box[1] < box[3] <= area[3]):
+        return None
+    x, y = center(box)
+    for win in windows:
+        if type(win.get("window_layer")) is not int:
+            return None
+        if win["window_layer"] > root["window_layer"]:
+            other = bounds({"bounds": win.get("window_bounds")})
+            if not other or (other[0] <= x < other[2] and other[1] <= y < other[3]):
+                return None
+    return area, box, tuple(proof.get("geometry") or ())
+
+
+def recover_anr(cycle, deadline):
+    """True restarts observation, never resume a pre-ANR success/cleanup path."""
+    check, device = cycle.check, cycle.device
+
+    def focus():
+        return _anr_focus(device.adb(CRASH_FOCUS_COMMAND, timeout=6))
+
+    token = focus()
+    if (not token or cycle.package != DEBUG_PACKAGE or time.monotonic() + 8 >= deadline
+            or getattr(cycle, "anr_relaunched", False)):
+        return False
+    pid = check._shell("pidof", DEBUG_PACKAGE)
+    if (not re.fullmatch(r"[1-9][0-9]{0,8}", pid) or (cycle.attempt and cycle.attempt[0] != pid)
+            or DebugVpnCheck(cycle).identity != check.identity):
+        return False
+    waited = getattr(cycle, "anr_waited_pid", None)
+    if waited and (waited != pid or cycle.connect_count >= MAX_CONNECTS
+                   or time.monotonic() + 10 + RETRY_RESERVE >= deadline):
+        return False
+    first = _anr_wait_target(cycle, token)
+    if not first:
+        return False
+    cycle.log("Android ANR confirmed for Foxi debug, allowing recovery")
+    time.sleep(10 if waited else 2)
+    if check._identity() != check.identity or check._shell("pidof", DEBUG_PACKAGE) != pid:
+        return False
+    check.previous = cycle.retry_observation = None
+    check.next_read = float("-inf")
+    current = device.adb(CRASH_FOCUS_COMMAND, timeout=6)
+    if _anr_focus(current) != token:
+        # Resume observation only on a clean return to the assigned foreground.
+        live = [s.strip() for s in current.splitlines() if s.strip().startswith("mCurrentFocus=")]
+        return (len(live) == 1 and not license_in_focus(current) and bool(re.fullmatch(
+            r"mCurrentFocus=Window\{[a-fA-F0-9]+ u0 " + re.escape(DEBUG_PACKAGE) + r"/[.\w$]+\}", live[0])))
+    if waited and not no_vpn(check._shell("dumpsys", "connectivity")):
+        return False
+    if _anr_wait_target(cycle, token) != first:
+        return False
+    now = time.monotonic()
+    if (device.app_package() != DEBUG_PACKAGE or check._identity() != check.identity
+            or (waited and not no_vpn(check._shell("dumpsys", "connectivity")))
+            or check._shell("pidof", DEBUG_PACKAGE) != pid or focus() != token
+            or time.monotonic() - now > 5 or time.monotonic() + (RETRY_RESERVE if waited else 4) >= deadline):
+        return False
+    if not waited:
+        if device.app_tap(ANR_WAIT) is not True:
+            return False
+        cycle.anr_waited_pid = pid
+        cycle.log("Android ANR: requested Wait for Foxi debug")
+        time.sleep(2)
+        return True
+    # The same process remained in a verified system ANR after Wait. Preserve
+    # app data, the original round deadline, and the total Connect budget.
+    count, declined = cycle.connect_count, cycle.privacy_sent
+    cycle.log("Android ANR: persistent unresponsive Foxi, no active VPN, restarting once")
+    device.app_close()
+    cycle.__init__(device)
+    cycle.deadline = deadline
+    cycle.anr_relaunched = True
+    cycle.connect_count = count
+    cycle.privacy_sent = declined
+    device.configure_run(package=cycle.package)
+    device.app_open()
+    cycle.vpn_setup = True
+    cycle.log("Android ANR: relaunched Foxi debug once without clearing data")
+    return True
+
+
+class ResumeAfterANR(Exception):
+    """Restart observation with fresh window, PID and route samples."""
+
+
 class Cycle:
     def paired_focus(self, window):
         proof = window.get("focus_observation")
@@ -554,6 +681,7 @@ class Cycle:
 
     def __init__(self, device):
         self.device = device
+        self.deadline = 0
         self.package = device.app_package()
         self.user = "current"
         self.last_action = float("-inf")
@@ -564,6 +692,7 @@ class Cycle:
         self.last_screen = None
         self.sent = False
         self.notify_handled = False
+        self.privacy_sent = False
         self.dismissed_sheets = set()
         self.back_sent = {}
         self.overlay_notes = set()
@@ -587,6 +716,8 @@ class Cycle:
         if license_in_focus(focus):
             raise PlayLicenseRequired()
         if any(s in normalized(focus) for s in CRASH_FOCUS_HINTS):
+            if _anr_focus(focus) and recover_anr(self, self.deadline):
+                raise ResumeAfterANR()
             raise RuntimeError("Android reported an unresponsive or crashed application")
 
     def observe(self):
@@ -1043,6 +1174,84 @@ class Cycle:
             self.log(message)
             self.hint = message
 
+    def privacy_target(self, w):
+        """Recognize the UMP sheet in the pinned app's own focused WebView."""
+        if (not w or w.get("package") != self.package or w.get("component") != MAIN
+                or self.vpn_return_focus(w) != (0, 0)):
+            return None
+        p = w["focus_observation"]
+        if p.get("active_application_windows") != 1 or p["elapsed_seconds"] > 5:
+            return None
+        roots = [r for r in w.get("windows", ()) if r.get("window_active") or r.get("window_focused")]
+        if len(roots) != 1:
+            return None
+        root = roots[0]
+        area = bounds({"bounds": root.get("window_bounds")})
+        if (root.get("window_type") != "TYPE_APPLICATION" or root.get("display_id") != 0
+                or root.get("root_package") != self.package or not area
+                or root.get("root_node_present_in_XML") is not True
+                or root.get("window_active") is not True or root.get("window_focused") is not True
+                or type(root.get("window_id")) is not int or root["window_id"] < 0
+                or type(root.get("window_layer")) is not int):
+            return None
+        # The accessibility ID binds controls to one root only within a read.
+        fields = ("window_id", "window_type", "window_layer", "display_id", "window_bounds")
+        items = [c for c in w.get("controls", ()) if c.get("package") == self.package
+                 and c.get("window_active") is True and c.get("window_focused") is True
+                 and c.get("visible", True) is True and bounds(c)
+                 and all(c.get(k) == root[k] for k in fields)]
+        if (not any(c.get("class_name") == "android.webkit.WebView" for c in items)
+                or not any("asks for your consent to use your personal data" in name
+                           for c in items for name in labels(c))):
+            return None
+        buttons = []
+        for label in ("consent", "manage options", "do not consent"):
+            found = [c for c in items if label in labels(c)]
+            if (len(found) != 1 or labels(found[0]) != {label}
+                    or found[0].get("class_name") != "android.widget.Button"
+                    or found[0].get("enabled") is not True or found[0].get("clickable") is not True):
+                return None
+            buttons.append(found[0])
+        negative = buttons[-1]
+        box = bounds(negative)
+        if not (area[0] <= box[0] < box[2] <= area[2] and area[1] <= box[1] < box[3] <= area[3]):
+            return None
+        x, y = center(box)
+
+        def covers(rect):
+            return rect and rect[0] <= x < rect[2] and rect[1] <= y < rect[3]
+
+        for node in w["controls"]:
+            if node is not negative and node.get("clickable") and covers(bounds(node)):
+                return None
+        for other in w["windows"]:
+            if other is root:
+                continue
+            if type(other.get("window_layer")) is not int or other.get("window_id") == root["window_id"]:
+                return None
+            if other["window_layer"] >= root["window_layer"]:
+                rect = bounds({"bounds": other.get("window_bounds")})
+                if not rect or covers(rect):
+                    return None
+        return (p["token"], root["window_layer"], area, tuple(map(bounds, buttons))), negative
+
+    def handle_privacy(self, w, deadline):
+        if not text_contains(w, {"asks for your consent to use your personal data", "do not consent"}):
+            return False
+        self.screen_hint("Privacy form detected in Foxi")
+        target = self.privacy_target(w)
+        if not target or self.privacy_sent or time.monotonic() + 3 >= deadline:
+            return True
+        if self.check._identity() != self.check.identity:
+            raise DebugBuildRequired("Application identity changed")
+        started = time.monotonic()
+        fresh = self.privacy_target(self.observe())
+        if (fresh and target[0] == fresh[0] and self.has_focus(fresh[0][0], MAIN)
+                and time.monotonic() - started <= 5 and time.monotonic() + 2 < deadline):
+            self.privacy_sent = True
+            self.tap(fresh[1], "Do not consent on Foxi privacy form")
+        return True
+
     def optional_sheet(self, w):
         if (not w or w.get("component") != MAIN or w.get("package") != self.package
                 or self.vpn_return_focus(w) != (0,0) or w["focus_observation"]["elapsed_seconds"] > 5):
@@ -1134,7 +1343,7 @@ class Cycle:
                 continue
             for field in ("text", "content_desc"):
                 for line in str(c.get(field) or "").splitlines():
-                    words.add(normalized(re.split("[,،]", line, 1)[0]))
+                    words.add(normalized(re.split("[,،]", line, maxsplit=1)[0]))
         if words & {"connecting", "disconnecting", "preparing connection", "cancel",
                     "در حال اتصال", "در حال قطع", "لغو"}:
             return "busy"
@@ -1219,7 +1428,7 @@ class Cycle:
             return
         if owner == self.package and w.get("component") == MAIN:
             self.screen("Foxi home")
-            if self.dismiss_sheet(w,deadline):
+            if self.handle_privacy(w, deadline) or self.dismiss_sheet(w, deadline):
                 return
             if not self.sent:
                 self.report_home(w)
@@ -1248,12 +1457,27 @@ class Cycle:
                 and self.has_focus(proof["token"],MAIN))
 
     def run(self, deadline):
-        self.check_target_crash()
+        self.deadline = deadline
         self.device.configure_run(package=self.package)
-        self.device.app_open()
-        self.log("App opened: " + self.package)
-        self.vpn_setup = True
-        opened = time.monotonic()
+        opened = None
+        while time.monotonic() < deadline:
+            was_relaunched = getattr(self, "anr_relaunched", False)
+            try:
+                if not self.vpn_setup:
+                    self.check_target_crash()
+                    self.device.app_open()
+                    self.log("App opened: " + self.package)
+                    self.vpn_setup = True
+                if opened is None:
+                    opened = time.monotonic()
+                return self._session(deadline, opened)
+            except ResumeAfterANR:
+                if not was_relaunched and getattr(self, "anr_relaunched", False):
+                    opened = time.monotonic()
+                    self.log("App opened: " + self.package)
+        expire_attempt(None, None)
+
+    def _session(self, deadline, opened):
         waiting = False
         while time.monotonic() < deadline:
             if self.sent:
