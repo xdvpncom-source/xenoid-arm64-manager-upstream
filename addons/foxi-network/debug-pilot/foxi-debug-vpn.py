@@ -1,20 +1,23 @@
-"""Foxi 45 Debug, network QA. One attempt per panel iteration."""
+"""Foxi 45 Debug, network QA. One bounded connection test per panel iteration."""
 import math
 import re
 import signal
 import time
 from xenoid_device import Device
 
-RUN_SETTINGS = {"repeat_count": 3, "interval": 10, "initial_delay": 0, "timeout": 335,
+RUN_SETTINGS = {"repeat_count": 3, "interval": 10, "initial_delay": 0, "timeout": 400,
                 "command_timeout": 60, "verify_apk": True}
 DEBUG_PACKAGE = "com.foxivpn.company"
 DEBUG_APK_SHA256 = "99c151f5f6ed87661cef7b564c7fe03a1b5c1d6e46e2aad6c9df7d132246816a"
 MAIN = DEBUG_PACKAGE + "/com.xdvpn.app.MainActivity"
-BUDGET = 300
+BUDGET = 360
+MAX_CONNECTS = 3
+RETRY_QUIET = 6
+RETRY_RESERVE = 55
 
 CONNECTED_QUIET_SECONDS = 5            # Catch late same-window popups after verified connection.
 
-CONNECTED_ROUTE_POLL_SECONDS = 5       # No Connect replay while awaiting the assigned route.
+CONNECTED_ROUTE_POLL_SECONDS = 5       # Poll the assigned route independently from the UI.
 
 POLL_SECONDS = 2
 
@@ -208,6 +211,35 @@ def _network_signals(line):
             or {"VALIDATED", "NOT_VALIDATED"}.issubset(capabilities)):
         return None
     return state[1], transports, capabilities, network[1]
+
+
+def no_vpn(dump):
+    """Retry only after a complete Android snapshot positively excludes an active VPN."""
+    sections = re.split(r"(?m)^Current Networks:[ \t]*\r?$", dump)
+    if len(sections) != 2:
+        return False
+    boundary = re.search(r"(?m)^\S[^\r\n]*", sections[1])
+    if not boundary or not re.fullmatch(r"[^:{}]+:(?:[ \t].*)?", boundary[0]):
+        return False
+    seen = False
+    for line in sections[1][:boundary.start()].splitlines():
+        if line.strip().startswith("NetworkAgentInfo"):
+            info = _network_signals(line.strip())
+            if not info or "VPN" in info[1] or re.match(r"VPN\b", info[0]):
+                return False
+            seen = True
+    return seen
+
+
+def final_marker(lines, pid, after_ms):
+    """Only Foxi's final general tunnel check for this process and this tap."""
+    for line in lines.splitlines():
+        match = re.fullmatch(
+            r"\s*(\d{10})\.(\d{3})\s+(\d+)\s+\d+\s+I\s+flutter\s*:\s*"
+            r"\[KeyAd\] general verified node=\S+ kind=\S+\s*", line)
+        if match and match[3] == pid and int(match[1] + match[2]) > after_ms:
+            return True
+    return False
 
 
 def vpn_snapshot(dump, uid):
@@ -537,6 +569,9 @@ class Cycle:
         self.overlay_notes = set()
         self.hint = None
         self.pending_return = None
+        self.connect_count = 0
+        self.attempt = None
+        self.retry_observation = None
         self.check = DebugVpnCheck(self)
 
     def log(self, message):
@@ -571,7 +606,7 @@ class Cycle:
         self.last_action = time.monotonic()
         self.log("Input sent: " + reason)
 
-    def visible_action(self, w):
+    def visible_action(self, w, *, retry=False):
         if not w or self.vpn_return_focus(w) != (0, 0):
             return None
         p = w["focus_observation"]
@@ -579,7 +614,7 @@ class Cycle:
             return None
         owner = w.get("package")
         component = self.canonical_component(w["component"])
-        if owner == self.package and component == MAIN and not self.sent:
+        if owner == self.package and component == MAIN and (not self.sent or retry):
             if text_contains(w, {"data collection disclosure", "شفافیت جمع آوری داده", "agree and continue"}):
                 return None
             if any("webview" in c.get("class_name", "").lower() for c in w.get("controls", ())):
@@ -595,7 +630,7 @@ class Cycle:
             # as separate nodes. Require the exact labelled parent and state.
             if not matches and name.get("class_name") == "android.widget.Button":
                 if not any(n.get("package")==self.package and n.get("window_id")==name.get("window_id")
-                           and any(re.search(r"(?<!\w)(?:disconnected|not connected|متصل نیستید)(?!\w)", line)
+                           and any(re.search(r"(?<!\w)(?:disconnected|not connected|متصل نیستید|قطع)(?!\w)", line)
                                    for line in labels(n)) for n in w.get("controls", ())):
                     return None
                 if name.get("window_active") is not True or name.get("window_focused") is not True:
@@ -1080,7 +1115,97 @@ class Cycle:
         self.last_action = time.monotonic()
         self.log("Optional notification prompt dismissed via Back")
 
+    def foxi_state(self, w):
+        """Read status and button from the same foreground Flutter window."""
+        if (not w or w.get("component") != MAIN or w.get("package") != self.package
+                or self.vpn_return_focus(w) != (0, 0) or w["focus_observation"]["elapsed_seconds"] > 5
+                or any("webview" in n.get("class_name", "").lower() for n in w.get("controls", ()))):
+            return "unknown"
+        roots = [r for r in w.get("windows", ()) if r.get("root_package") == self.package
+                 and r.get("root_node_present_in_XML") is True
+                 and r.get("window_active") is True and r.get("window_focused") is True]
+        if len(roots) != 1 or type(roots[0].get("window_id")) is not int:
+            return "unknown"
+        words = set()
+        for c in w.get("controls", ()):
+            if (c.get("package") != self.package or c.get("window_active") is not True
+                    or c.get("window_focused") is not True or c.get("display_id") != 0
+                    or c.get("window_id") != roots[0]["window_id"] or not bounds(c)):
+                continue
+            for field in ("text", "content_desc"):
+                for line in str(c.get(field) or "").splitlines():
+                    words.add(normalized(re.split("[,،]", line, 1)[0]))
+        if words & {"connecting", "disconnecting", "preparing connection", "cancel",
+                    "در حال اتصال", "در حال قطع", "لغو"}:
+            return "busy"
+        if words & {"temporary vpn", "اتصال موقت"}:
+            return "temporary"
+        on = bool(words & {"connected", "متصل"})
+        off = bool(words & {"disconnected", "not connected", "قطع", "متصل نیستید"})
+        stop = bool(words & {"disconnect", "قطع اتصال"})
+        start = bool(words & CONNECT_WORDS)
+        if on and stop and not (off or start):
+            return "connected"
+        if off and start and not (on or stop):
+            return "disconnected"
+        return "unknown"
+
+    def app_verified(self):
+        if not self.attempt:
+            return False
+        pid, after_ms = self.attempt
+        if self.check._shell("pidof", self.package) != pid:
+            return False
+        # The device filters by the pinned app UID, its main PID, tag and message.
+        # Neither the raw log nor server names enter panel events.
+        lines = self.check._shell("logcat", "-d", "-b", "main", "-v", "epoch", "-t", "8000",
+                                  "--uid=" + str(self.check.identity[1]), "--pid=" + pid,
+                                  "-e", "general.verified", "-s", "flutter:I")
+        return final_marker(lines, pid, after_ms)
+
+    def maybe_connect(self, w, deadline, prior):
+        retry = self.sent
+        first = self.visible_action(w, retry=retry)
+        if not first or time.monotonic() - self.last_action < ACTION_COOLDOWN_SECONDS:
+            return
+        if retry:
+            if (self.foxi_state(w) != "disconnected" or not self.check.permission_logged
+                    or not no_vpn(self.check._shell("dumpsys", "connectivity"))):
+                return
+            now = time.monotonic()
+            if not prior or first[0] != prior[0] or now - prior[1] > 30:
+                self.retry_observation = first[0], now
+                self.log("Foxi returned to Disconnected without a VPN, checking again")
+                return
+            if now - prior[1] < RETRY_QUIET:
+                self.retry_observation = prior
+                return
+            if self.connect_count >= MAX_CONNECTS or deadline - now < RETRY_RESERVE:
+                raise RuntimeError("Foxi confirmed disconnection after connection attempts")
+        if self.check._identity() != self.check.identity:
+            raise DebugBuildRequired("Application identity changed")
+        pid = self.check._shell("pidof", self.package)
+        if not re.fullmatch("[1-9][0-9]{0,8}", pid):
+            return
+        fresh_window = self.observe()
+        fresh = self.visible_action(fresh_window, retry=retry)
+        if not fresh or fresh[0] != first[0]:
+            return
+        if retry and self.foxi_state(fresh_window) != "disconnected":
+            return
+        epoch = self.check._shell("date", "+%s%3N")
+        if not re.fullmatch("[0-9]{13}", epoch) or time.monotonic() + 2 >= deadline:
+            return
+        self.connect_count += 1
+        self.check.previous = self.check.last_reason = None
+        self.check.next_read = float("-inf")
+        self.attempt = pid, int(epoch)
+        self.sent = True
+        self.tap(fresh[1], fresh[0][0])
+        self.log(f"Foxi connection attempt {self.connect_count} of {MAX_CONNECTS}")
+
     def process(self, w, deadline):
+        prior, self.retry_observation = self.retry_observation, None
         if not w:
             return
         owner = w.get("package")
@@ -1111,17 +1236,7 @@ class Cycle:
         else:
             self.screen("other window")
             return
-        first = self.visible_action(w)
-        if not first or time.monotonic() - self.last_action < ACTION_COOLDOWN_SECONDS:
-            return
-        if self.check._identity() != self.check.identity:
-            raise DebugBuildRequired("Application identity changed")
-        fresh = self.visible_action(self.observe())
-        if not fresh or fresh[0] != first[0] or time.monotonic() + 2 >= deadline:
-            return
-        kind = fresh[0][0]
-        self.sent = True
-        self.tap(fresh[1], kind)
+        self.maybe_connect(w, deadline, prior)
 
     def confirmed_home(self, w):
         if (not w or w.get("package") != self.package or w.get("component") != MAIN
@@ -1135,27 +1250,40 @@ class Cycle:
     def run(self, deadline):
         self.check_target_crash()
         self.device.configure_run(package=self.package)
-        self.device.app_close()
-        self.log("Existing app instance closed before launch; app data preserved")
         self.device.app_open()
         self.log("App opened: " + self.package)
         self.vpn_setup = True
         opened = time.monotonic()
         waiting = False
         while time.monotonic() < deadline:
-            if self.sent or self.vpn_consent_focus:
+            if self.sent:
                 if not waiting:
                     self.log("Waiting for the assigned debug VPN on Android")
                     waiting = True
                 if self.check.poll(deadline):
                     self.check_target_crash()
                     fresh = self.observe()
-                    if not self.confirmed_home(fresh):
+                    state = self.foxi_state(fresh)
+                    if state != "connected" or not self.confirmed_home(fresh):
                         self.check._wait("return to Foxi still pending")
-                        self.process(fresh,deadline)
+                        self.screen_hint("Foxi status while Android is validated: " + state)
+                        self.process(fresh, deadline)
+                        continue
+                    if not self.app_verified():
+                        self.check._wait("no fresh final verification from Foxi")
+                        continue
+                    # Re-read after the UI and log. A different or vanished route
+                    # invalidates both prior samples even if Android validated it.
+                    record, observed_at = self.check.previous
+                    current = self.check._read()
+                    if (current != record or time.monotonic() - observed_at > 25
+                            or self.check._shell("pidof", self.package) != self.attempt[0]
+                            or not self.has_focus(fresh["focus_observation"]["token"], MAIN)):
+                        self.check._wait("connection changed before cleanup")
                         continue
                     if time.monotonic() >= deadline:
                         expire_attempt(None,None)
+                    self.log("Foxi final connection verified for current attempt")
                     self.log("Verified Foxi home before cleanup")
                     self.device.app_close()
                     self.log("App closed without clearing data")
@@ -1168,7 +1296,7 @@ class Cycle:
                 self.check_target_crash()
             w = self.observe()
             self.process(w, deadline)
-            if not self.sent and not self.vpn_consent_focus and time.monotonic()-opened > 150:
+            if not self.sent and not self.vpn_consent_focus and time.monotonic()-opened > 210:
                 raise RuntimeError("Connect unavailable in the verified foreground")
             if w and "adactivity" in normalized(w.get("component", "")):
                 time.sleep(0.35)
@@ -1188,7 +1316,7 @@ def main():
     try:
         signal.setitimer(signal.ITIMER_REAL, BUDGET)
         device.configure_run(package=None, verify_apk=True)
-        device.log("QA app deadline armed for 300s")
+        device.log("QA app deadline armed for 360s")
         Cycle(device).run(deadline)
     except PlayLicenseRequired:
         device.log("QA blocked: Google Play license check requires attention")
@@ -1197,12 +1325,13 @@ def main():
         device.log("QA stopped before any further attempt. " + str(e))
         raise SystemExit(1) from None
     except AttemptExpired:
-        device.log("QA attempt failed: app deadline reached after 300s")
+        device.log("QA attempt failed: app deadline reached after 360s")
         raise SystemExit(75) from None
     except Exception as e:
         text = str(e)
         if text not in {"Android reported an unresponsive or crashed application",
                         "Connect unavailable in the verified foreground",
+                        "Foxi confirmed disconnection after connection attempts",
                         "Android VPN consent required; requester could not be verified",
                         "Unknown Android navigation result", "ADB command failed"}:
             text = type(e).__name__ + " during debug QA"

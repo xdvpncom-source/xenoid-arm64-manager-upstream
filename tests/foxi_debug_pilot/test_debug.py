@@ -24,6 +24,102 @@ class Dev(Device):
     focus_command=e['CRASH_FOCUS_COMMAND']
     def log(self,x):self.logs.append(x)
     def __init__(self):self.logs=[]
+
+
+class ConnectionDevice(Dev):
+    """Simulated user-0 device. All evidence is local to this test."""
+
+    start_ms = 1798065191000
+    pid = "1234"
+    marker_pid = pid
+    marker_delay_ms = 988
+    marker_message = "[KeyAd] general verified node=fake kind=fake"
+    status = "Connected"
+    button = "Disconnect"
+    status_field = "content_desc"
+    button_field = "text"
+    focus = "mCurrentFocus=Window{a123 u0 " + e["MAIN"] + "}"
+
+    def __init__(self):
+        super().__init__()
+        self.now = 0.0
+        self.clock = types.SimpleNamespace(monotonic=lambda: self.now, sleep=self.sleep)
+        self.actions = []
+        self.events = []
+        self.tapped_ms = None
+        self.reads = []
+        self.status_changes = {}
+        self.button_changes = {}
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+    def millis(self):
+        return self.start_ms + int(self.now * 1000)
+
+    def configure_run(self, **kw):
+        pass
+
+    def app_open(self):
+        self.actions.append("open")
+
+    def app_close(self):
+        self.actions.append("close")
+
+    def tap(self, x, y):
+        self.actions.append("connect")
+        self.events.append("tap")
+        self.tapped_ms = self.millis()
+
+    def adb(self, args, timeout):
+        if args == ["shell", "pidof", e["DEBUG_PACKAGE"]]:
+            self.events.append("pid")
+            return self.pid
+        if args == ["shell", "date", "+%s%3N"]:
+            self.events.append("date")
+            return str(self.millis())
+        if args[:2] == ["shell", "logcat"]:
+            expected = ["shell", "logcat", "-d", "-b", "main", "-v", "epoch", "-t", "8000",
+                        "--uid=10123", "--pid=1234", "-e", "general.verified", "-s", "flutter:I"]
+            if args != expected or not 0 < timeout <= 10:
+                raise AssertionError("Unexpected log query")
+            self.reads.append(self.millis())
+            if self.tapped_ms is None:
+                return ""
+            stamp = self.tapped_ms + self.marker_delay_ms
+            if stamp > self.millis() or not self.marker_message:
+                return ""
+            sec, ms = divmod(stamp, 1000)
+            return f"{sec}.{ms:03}  {self.marker_pid}  {self.marker_pid} I flutter : {self.marker_message}"
+        return super().adb(args, timeout)
+
+    def inspect_window(self, **kw):
+        self.sleep(0.1)
+        pkg = self.app_package()
+        common = dict(package=pkg, window_type="TYPE_APPLICATION", display_id=0, window_id=8,
+                      window_layer=2, window_active=True, window_focused=True, visible=True)
+        root = dict(common, root_node_present_in_XML=True, root_package=pkg,
+                    window_bounds=[0, 0, 120, 400])
+        proof = dict(schema="xenoid.wm-focus-observation/v1", elapsed_seconds=1, token="a123",
+                     user=0, display_id=0, package=pkg, component=e["MAIN"],
+                     active_application_windows=1, exact_match=True, geometry_match=True,
+                     hierarchy_state="available")
+        button = dict(common, enabled=True, clickable=True, bounds=[10, 20, 90, 120],
+                      class_name="android.widget.Button", content_desc="Connect")
+        nodes = [button]
+        if self.tapped_ms is not None:
+            button.pop("content_desc")
+            button[self.button_field] = self.button
+            button.update(self.button_changes)
+            status = dict(common, enabled=False, clickable=False, bounds=[10, 140, 90, 180],
+                          class_name="android.view.View")
+            status[self.status_field] = self.status
+            status.update(self.status_changes)
+            nodes.append(status)
+        return dict(stable=True, focus_observation=proof, component=e["MAIN"], display_id=0,
+                    package=pkg, controls=nodes, windows=[root])
+
+
 class TestNetwork(unittest.TestCase):
     def setUp(self):
         self.dev=Dev()
@@ -85,27 +181,17 @@ class TestNetwork(unittest.TestCase):
         self.assertIsNone(self.c.visible_action(w))
         self.assertIsNone(self.c.optional_notice(dict(w,stable=False)))
     def test_connection_flow(self):
-        actions=[]
-        def wait(sec): self.t+=sec
-        e['time']=types.SimpleNamespace(monotonic=lambda:self.t, sleep=wait)
-        self.dev.configure_run=lambda **kw:None
-        self.dev.app_open=lambda:actions.append('open')
-        self.dev.app_close=lambda:actions.append('close')
-        self.dev.tap=lambda x,y:actions.append('connect')
-        def screen():
-            pkg=e['DEBUG_PACKAGE']
-            c=dict(package=pkg,window_type='TYPE_APPLICATION',display_id=0,window_id=8,window_layer=2,enabled=True,clickable=True,window_active=True,window_focused=True,bounds=[10,20,90,120],content_desc='Connect')
-            w=dict(c,root_node_present_in_XML=True,root_package=pkg,window_bounds=[0,0,120,400])
-            p=dict(schema='xenoid.wm-focus-observation/v1',elapsed_seconds=1,token='a123',user=0,display_id=0,package=pkg,component=e['MAIN'],active_application_windows=1,exact_match=True,geometry_match=True,hierarchy_state='available')
-            return dict(stable=True,focus_observation=p,component=e['MAIN'],display_id=0,package=pkg,controls=[c],windows=[w])
-        self.dev.inspect_window=lambda **kw:screen()
-        self.dev.focus="mCurrentFocus=Window{a123 u0 "+e["MAIN"]+"}"
-        self.c.run(300)
-        self.assertEqual(actions,['close','open','connect','close'])
-        self.assertEqual(self.dev.logs[-1],'QA cycle completed successfully')
-        self.assertTrue(self.t>=5)
-        self.assertEqual(self.c.check.probes,2)
-        self.assertIn("Verified Foxi home before cleanup",self.dev.logs)
+        dev = ConnectionDevice()
+        e["time"] = dev.clock
+        cycle = e["Cycle"](dev)
+        cycle.run(300)
+        self.assertEqual(dev.actions, ["open", "connect", "close"])
+        self.assertTrue({"date", "pid"}.issubset(dev.events[:dev.events.index("tap")]))
+        self.assertTrue(dev.reads)
+        self.assertGreaterEqual(dev.now, 5)
+        self.assertGreaterEqual(cycle.check.probes, 2)
+        self.assertEqual(dev.logs[-1], "QA cycle completed successfully")
+        self.assertFalse(any("node=fake" in row for row in dev.logs))
     def test_unrelated_prompt(self):
         self.assertFalse(e['vpn_request_matches']('',self.c.package,10123,0,0))
         self.assertFalse(self.c.vpn_prompt(dict(package='com.android.vpndialogs')))

@@ -2,7 +2,7 @@ import copy, runpy, sys, types, unittest
 from unittest.mock import patch
 from . import ROOT
 from .test_close import overlay
-from .test_debug import Dev, src
+from .test_debug import ConnectionDevice, Dev, src
 
 sdk = runpy.run_path(str(ROOT / "qa/script_runtime.py"))
 
@@ -153,7 +153,9 @@ class TestCloseAndHome(unittest.TestCase):
         self.d.focus="mCurrentFocus=Window{a123 u0 "+e["MAIN"]+"}"
         w["controls"]=[{"class_name":"android.webkit.WebView"}]
         self.assertFalse(self.c.confirmed_home(w))
-        w["controls"]=[{"class_name":"android.widget.Button","text":"Disconnect"}]
+        home = ConnectionDevice()
+        home.tapped_ms = home.millis()
+        w = home.inspect_window()
         self.assertTrue(self.c.confirmed_home(w))
         w['focus_observation']['elapsed_seconds']=6
         self.assertFalse(self.c.confirmed_home(w))
@@ -162,6 +164,5 @@ class TestCloseAndHome(unittest.TestCase):
         self.d.snap["controls"]=[]
         with self.assertRaises(e["AttemptExpired"]):
             self.c.run(42)
-        self.assertEqual(self.d.actions,[("stop",0),("open",0)])
+        self.assertEqual(self.d.actions,[("open",0)])
         self.assertNotIn("QA cycle completed successfully",self.d.logs)
-        self.assertTrue(any("return to Foxi still pending" in l for l in self.d.logs))
