@@ -70,6 +70,25 @@ class TestAnr(unittest.TestCase):
         self.assertEqual(self.d.actions, ["wait"])
         self.assertGreaterEqual(self.d.read_count, 3)
 
+    def test_slow_anr_window_still_needs_two_matching_reads_and_fresh_focus(self):
+        def slow_read(**kw):
+            w = AnrDevice.inspect_window(self.d, **kw)
+            w["focus_observation"]["elapsed_seconds"] = 8.79
+            self.d.sleep(8.79)
+            return w
+        self.d.inspect_window = slow_read
+        self.assertTrue(self.recover())
+        self.assertEqual(self.d.actions, ["wait"])
+
+    def test_expired_anr_view_is_not_used(self):
+        def stale_read(**kw):
+            w = AnrDevice.inspect_window(self.d, **kw)
+            w["focus_observation"]["elapsed_seconds"] = 19
+            return w
+        self.d.inspect_window = stale_read
+        self.assertFalse(self.recover())
+        self.assertEqual(self.d.actions, [])
+
     def test_persistent_startup_anr_runs_one_fresh_session(self):
         def reopen():
             self.d.actions.append("open")
@@ -136,7 +155,7 @@ class TestAnr(unittest.TestCase):
         self.assertGreaterEqual(self.d.now - start, 10)
         self.assertEqual(self.d.actions, ["wait", "close", "open"])
         self.assertTrue(self.c.vpn_setup)
-        self.assertTrue(self.c.anr_relaunched)
+        self.assertTrue(self.c.reopened)
         self.assertFalse(self.c.sent)
         self.assertIsNone(self.c.attempt)
         self.assertEqual(self.c.connect_count, 1)

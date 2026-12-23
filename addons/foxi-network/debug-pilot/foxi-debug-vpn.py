@@ -393,8 +393,33 @@ class DebugVpnCheck:
         return True
 
 
+LAUNCHER = "com.android.launcher3/com.android.launcher3.uioverrides.QuickstepLauncher"
+CHECK_ABSENT = 'pidof com.foxivpn.company 2>&1 || { [ "$?" = 1 ] && echo ABSENT; }'
+
+
+def service_exit(lines, pid, after_ms):
+    """Match both system events. Android logs PID and user in opposite orders."""
+    header = r"\s*(\d{10})\.(\d{3})\s+(\d+)\s+\d+\s+I\s+"
+    app = re.escape(DEBUG_PACKAGE)
+    crash = re.compile(header + r"am_crash\s*:\s*\[" + re.escape(pid) + r",0," + app
+                       + r",-?\d+,android\.app\.RemoteServiceException\$ForegroundServiceDidNotStartInTimeException,"
+                       + r"[^,\n]*\bcom\.xdvpn\.app\.RayVpnService\b.*\]\s*")
+    died = re.compile(header + r"am_proc_died\s*:\s*\[0," + re.escape(pid) + "," + app + r",.*\]\s*")
+    failed = None
+    for line in lines.splitlines():
+        error = crash.fullmatch(line)
+        if error and int(error[1] + error[2]) > after_ms:
+            failed = error
+        if failed:
+            death = died.fullmatch(line)
+            if death and death[3] == failed[3] and int(death[1] + death[2]) >= int(failed[1] + failed[2]):
+                return True
+    return False
+
+
 ANR_TITLE = "Application Not Responding: " + DEBUG_PACKAGE
 ANR_WAIT = "android:id/aerr_wait"
+ANR_READ_LIMIT = 18  # Slow hierarchy reads are common while the main thread is blocked.
 
 
 def _anr_focus(focus):
@@ -417,7 +442,7 @@ def _anr_wait_target(cycle, token):
     # Framework dialogs are TYPE_SYSTEM. SDK hierarchy_state only describes
     # application windows, so require the actual focused Android root here.
     if (not proof or proof["user"] != 0 or proof["display_id"] != 0 or proof["token"] != token
-            or proof["elapsed_seconds"] > 5 or w.get("truncated") is not False
+            or proof["elapsed_seconds"] > ANR_READ_LIMIT or w.get("truncated") is not False
             or w["component"] != ANR_TITLE or w.get("package") != "android"):
         return None
     windows = w.get("windows", ())
@@ -457,7 +482,7 @@ def recover_anr(cycle, deadline):
 
     token = focus()
     if (not token or cycle.package != DEBUG_PACKAGE or time.monotonic() + 8 >= deadline
-            or getattr(cycle, "anr_relaunched", False)):
+            or getattr(cycle, "reopened", False)):
         return False
     pid = check._shell("pidof", DEBUG_PACKAGE)
     if (not re.fullmatch(r"[1-9][0-9]{0,8}", pid) or (cycle.attempt and cycle.attempt[0] != pid)
@@ -469,6 +494,7 @@ def recover_anr(cycle, deadline):
         return False
     first = _anr_wait_target(cycle, token)
     if not first:
+        cycle.log("ANR recovery deferred: system Wait control not verified")
         return False
     cycle.log("Android ANR confirmed for Foxi debug, allowing recovery")
     time.sleep(10 if waited else 2)
@@ -486,14 +512,17 @@ def recover_anr(cycle, deadline):
         return False
     if _anr_wait_target(cycle, token) != first:
         return False
+    if device.app_package() != DEBUG_PACKAGE or check._identity() != check.identity:
+        return False
     now = time.monotonic()
-    if (device.app_package() != DEBUG_PACKAGE or check._identity() != check.identity
-            or (waited and not no_vpn(check._shell("dumpsys", "connectivity")))
+    if ((waited and not no_vpn(check._shell("dumpsys", "connectivity")))
             or check._shell("pidof", DEBUG_PACKAGE) != pid or focus() != token
             or time.monotonic() - now > 5 or time.monotonic() + (RETRY_RESERVE if waited else 4) >= deadline):
+        cycle.log("ANR recovery deferred: device state or timing changed")
         return False
     if not waited:
         if device.app_tap(ANR_WAIT) is not True:
+            cycle.log("ANR recovery deferred: named Wait control unavailable on final read")
             return False
         cycle.anr_waited_pid = pid
         cycle.log("Android ANR: requested Wait for Foxi debug")
@@ -501,22 +530,14 @@ def recover_anr(cycle, deadline):
         return True
     # The same process remained in a verified system ANR after Wait. Preserve
     # app data, the original round deadline, and the total Connect budget.
-    count, declined = cycle.connect_count, cycle.privacy_sent
     cycle.log("Android ANR: persistent unresponsive Foxi, no active VPN, restarting once")
     device.app_close()
-    cycle.__init__(device)
-    cycle.deadline = deadline
-    cycle.anr_relaunched = True
-    cycle.connect_count = count
-    cycle.privacy_sent = declined
-    device.configure_run(package=cycle.package)
-    device.app_open()
-    cycle.vpn_setup = True
+    cycle.reopen(deadline)
     cycle.log("Android ANR: relaunched Foxi debug once without clearing data")
     return True
 
 
-class ResumeAfterANR(Exception):
+class ResumeObservation(Exception):
     """Restart observation with fresh window, PID and route samples."""
 
 
@@ -693,6 +714,7 @@ class Cycle:
         self.sent = False
         self.notify_handled = False
         self.privacy_sent = False
+        self.reopened = False
         self.dismissed_sheets = set()
         self.back_sent = {}
         self.overlay_notes = set()
@@ -717,7 +739,7 @@ class Cycle:
             raise PlayLicenseRequired()
         if any(s in normalized(focus) for s in CRASH_FOCUS_HINTS):
             if _anr_focus(focus) and recover_anr(self, self.deadline):
-                raise ResumeAfterANR()
+                raise ResumeObservation()
             raise RuntimeError("Android reported an unresponsive or crashed application")
 
     def observe(self):
@@ -1413,6 +1435,58 @@ class Cycle:
         self.tap(fresh[1], fresh[0][0])
         self.log(f"Foxi connection attempt {self.connect_count} of {MAX_CONNECTS}")
 
+    def reopen(self, deadline):
+        """Keep the original budgets and invalidate all process-specific state."""
+        count, declined = self.connect_count, self.privacy_sent
+        self.__init__(self.device)
+        self.deadline = deadline
+        self.reopened = True
+        self.connect_count = count
+        self.privacy_sent = declined
+        self.device.configure_run(package=self.package)
+        self.device.app_open()
+        self.vpn_setup = True
+
+    def launcher_token(self, w):
+        if (w and w.get("package") == "com.android.launcher3" and w.get("component") == LAUNCHER
+                and self.vpn_return_focus(w) == (0, 0) and w["focus_observation"]["elapsed_seconds"] <= 5
+                and w["focus_observation"].get("active_application_windows") == 1):
+            return w["focus_observation"]["token"]
+
+    def recover_service_exit(self, w, deadline):
+        token = self.launcher_token(w)
+        if not self.sent or not self.attempt or not token:
+            return
+        shell = self.check._shell
+        if shell(CHECK_ABSENT) != "ABSENT":
+            return
+        lines = shell("logcat", "-d", "-b", "events", "-v", "epoch", "-t", "10000", "--uid=1000",
+                      "-e", DEBUG_PACKAGE, "-s", "am_crash:I", "am_proc_died:I")
+        if not service_exit(lines, *self.attempt):
+            return
+        self.screen_hint("Foxi VPN service startup crash and process exit confirmed")
+        if self.reopened or self.connect_count >= MAX_CONNECTS or time.monotonic() + 5 + RETRY_RESERVE >= deadline:
+            raise RuntimeError("VPN service exited without recovery budget")
+        resolved = shell("cmd", "package", "resolve-activity", "--brief", "--user", "0",
+                         "-a", "android.intent.action.MAIN", "-c", "android.intent.category.HOME")
+        if (not resolved or self.canonical_component(resolved.splitlines()[-1]) != LAUNCHER
+                or not no_vpn(shell("dumpsys", "connectivity"))):
+            return
+        time.sleep(3)
+        if DebugVpnCheck(self).identity != self.check.identity:
+            raise DebugBuildRequired("Application identity changed")
+        if self.launcher_token(self.observe()) != token:
+            return
+        now = time.monotonic()
+        if (self.check._identity() != self.check.identity or not no_vpn(shell("dumpsys", "connectivity"))
+                or shell(CHECK_ABSENT) != "ABSENT" or not self.has_focus(token, LAUNCHER)
+                or time.monotonic() - now > 5 or time.monotonic() + RETRY_RESERVE >= deadline):
+            return
+        # The OS already stopped Foxi. Never issue an app-close for a service exit.
+        self.reopen(deadline)
+        self.log("Foxi VPN service exit: reopened debug app after verified process death")
+        raise ResumeObservation()
+
     def process(self, w, deadline):
         prior, self.retry_observation = self.retry_observation, None
         if not w:
@@ -1444,6 +1518,7 @@ class Cycle:
             return
         else:
             self.screen("other window")
+            self.recover_service_exit(w, deadline)
             return
         self.maybe_connect(w, deadline, prior)
 
@@ -1461,7 +1536,7 @@ class Cycle:
         self.device.configure_run(package=self.package)
         opened = None
         while time.monotonic() < deadline:
-            was_relaunched = getattr(self, "anr_relaunched", False)
+            was_relaunched = getattr(self, "reopened", False)
             try:
                 if not self.vpn_setup:
                     self.check_target_crash()
@@ -1471,8 +1546,8 @@ class Cycle:
                 if opened is None:
                     opened = time.monotonic()
                 return self._session(deadline, opened)
-            except ResumeAfterANR:
-                if not was_relaunched and getattr(self, "anr_relaunched", False):
+            except ResumeObservation:
+                if not was_relaunched and getattr(self, "reopened", False):
                     opened = time.monotonic()
                     self.log("App opened: " + self.package)
         expire_attempt(None, None)
@@ -1557,6 +1632,7 @@ def main():
                         "Connect unavailable in the verified foreground",
                         "Foxi confirmed disconnection after connection attempts",
                         "Android VPN consent required; requester could not be verified",
+                        "VPN service exited without recovery budget",
                         "Unknown Android navigation result", "ADB command failed"}:
             text = type(e).__name__ + " during debug QA"
         device.log("QA attempt failed: " + text)
