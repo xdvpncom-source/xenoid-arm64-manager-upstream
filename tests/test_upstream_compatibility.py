@@ -637,6 +637,21 @@ class BuildCompatibility(unittest.TestCase):
             for row in additions:
                 self.assertIsNone(guard.previous_files(current, {**actual, row['path']: row['after']}))
 
+    def test_proxy_proof_predecessor_requires_both_exact_original_sources(self):
+        guard = load('profile_predecessor', 'upstream-compatibility.py')
+        current, _ = guard.load_manifest()
+        client = 'src/xenoid/daemon_client.py'
+        controller = 'src/xenoid/proxy_controller.py'
+        actual = {row['path']: row['after'] for row in current['files']}
+        actual[controller] = '572b6fc27399bf4559b411d2c7a350b96c4d800087e641c840cc800f7855dd43'
+        actual[client] = '9b09063219bbe7705dd73f8e943103f0780947b77fa697002be52c6dc6023005'
+        self.assertEqual(guard.previous_files(current, actual)[1],
+                         '9221c638b24de9e45d95290df933122456d851d24fc6e6d5c7f83e5e1752702f')
+        for row in current['files']:
+            self.assertIsNone(guard.previous_files(current, {**actual, row['path']: '0' * 64}))
+            if row['path'] in (controller, client):
+                self.assertIsNone(guard.previous_files(current, {**actual, row['path']: row['after']}))
+
     def test_stock_archive_schema_remains_supported(self):
         with tempfile.TemporaryDirectory() as name:
             root = Path(name).resolve()

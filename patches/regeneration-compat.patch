@@ -1558,15 +1558,159 @@ index ea73cd2767363b7e4524edad11d62790067c3f1d..b2abf3acef78ee996769837997cca94d
              )
              else "pending"
              if isinstance(proxy_daemon, Mapping)
+diff --git a/src/xenoid/daemon_client.py b/src/xenoid/daemon_client.py
+index 534425cb2d03efe8105efe806593d1e3d572850f..7c3ef65f95a2c43910d88ce9182bbe4b6a2635e3 100644
+--- a/src/xenoid/daemon_client.py
++++ b/src/xenoid/daemon_client.py
+@@ -670,8 +670,18 @@ def wait_for_proxy_check(
+         return _proxy_failure("agent_stale")
+
+     deadline = time.monotonic() + max(0.0, timeout)
++    grace_end = None
++    transient = None
+     while True:
+-        status = client.proxy_status()
++        if grace_end is None:
++            status = client.proxy_status()
++        else:
++            budget = grace_end - time.monotonic()
++            if budget <= 0:
++                return _proxy_failure(transient or "proxy_check_timeout")
++            status = client.proxy_status(timeout=min(budget, getattr(client, "timeout", 10.0)))
++            if time.monotonic() >= grace_end:
++                return _proxy_failure(transient or "proxy_check_timeout")
+         if not status.get("ok"):
+             return status
+         if status.get("enabled") is not True:
+@@ -688,22 +698,29 @@ def wait_for_proxy_check(
+             and report.get("checkId") == check_id
+             and report.get("generation") == generation
+         )
+-        if matching_report:
+-            report_error = report.get("errorCode")
+-            if isinstance(report_error, str) and report_error:
+-                return _proxy_failure(
+-                    report_error if _PROXY_ERROR_CODE.fullmatch(report_error)
+-                    else "data_plane_unverified"
+-                )
+-
+         matching_probe = isinstance(probe, dict) and probe.get("checkId") == check_id
++        transient = None
++        for evidence in (report if matching_report else None, probe if matching_probe else None):
++            error = evidence.get("errorCode") if evidence is not None else None
++            if not error:
++                continue
++            if not isinstance(error, str) or not _PROXY_ERROR_CODE.fullmatch(error):
++                return _proxy_failure("data_plane_unverified")
++            if error not in ("probe_timeout", "proxy_outbound_unavailable"):
++                return _proxy_failure(error)
++            transient = transient or error
++        if transient:
++            # The native agent already retries candidates after 5 and 15 seconds.
++            # Observe the same check without restarting it or releasing egress.
++            now = time.monotonic()
++            if grace_end is None:
++                grace_end = min(deadline, now + 65.0)
++                deadline = grace_end
++            if now >= grace_end:
++                return _proxy_failure(transient)
++            time.sleep(min(1.0, grace_end - now))
++            continue
+         if matching_probe:
+-            probe_error = probe.get("errorCode")
+-            if isinstance(probe_error, str) and probe_error:
+-                return _proxy_failure(
+-                    probe_error if _PROXY_ERROR_CODE.fullmatch(probe_error)
+-                    else "data_plane_unverified"
+-                )
+             elapsed_ms = probe.get("elapsedMs")
+             if (
+                 not isinstance(elapsed_ms, int)
 diff --git a/src/xenoid/proxy_controller.py b/src/xenoid/proxy_controller.py
-index ef8666f9838cae6f16e808928c15a403d3562405..f763eabd1a743b8b792c837efb9de9d20171799e 100644
+index ef8666f9838cae6f16e808928c15a403d3562405..02188b74dc73c61652484ce3be9980e9a97fc3e9 100644
 --- a/src/xenoid/proxy_controller.py
 +++ b/src/xenoid/proxy_controller.py
-@@ -322,6 +322,50 @@ class ProxyController:
+@@ -2,7 +2,11 @@ from __future__ import annotations
+
+ import base64
+ import binascii
++import hashlib
++import json
++import os
+ import re
++import stat
+ import time
+ from contextlib import contextmanager
+ from pathlib import Path
+@@ -14,6 +18,7 @@ from .daemon_client import PROXY_CHECK_TIMEOUT_SECONDS, DaemonClient, wait_for_p
+ from .operation_lock import instance_operation_lock, operation_lock_is_held
+
+ _SAFE_CODE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
++_FLEET_ROOT = Path("/opt/xenoid-fleet")
+ _ACTIVE_PHASES = {
+     "starting",
+     "quarantine",
+@@ -30,6 +35,56 @@ _ACTIVE_PHASES = {
+ }
+
+
++def _fleet_default(project: Path) -> Optional[dict[str, Any]]:
++    """Read the root-only panel default while first-boot egress is still blocked."""
++    if project != _FLEET_ROOT / "upstream":
++        return None
++    directory = _FLEET_ROOT / "proxy-default"
++    try:
++        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
++    except FileNotFoundError:
++        return None  # Hosts without a panel policy retain the upstream default.
++
++    def private_file(name: str, limit: int) -> bytes:
++        with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
++                               dir_fd=fd), "rb") as stream:
++            info = os.fstat(stream.fileno())
++            if not (stat.S_ISREG(info.st_mode) and info.st_uid == info.st_gid == 0
++                    and info.st_nlink == 1 and stat.S_IMODE(info.st_mode) == 0o600
++                    and 0 < info.st_size <= limit):
++                raise ValueError
++            data = stream.read(limit + 1)
++            if len(data) != info.st_size:
++                raise ValueError
++            return data
++
++    try:
++        info = os.fstat(fd)
++        if info.st_uid != 0 or info.st_gid != 0 or stat.S_IMODE(info.st_mode) != 0o700:
++            raise ValueError
++        meta = json.loads(private_file("manifest.json", 4096))
++        flags = {"enabled", "udpAllowed", "ipv6Allowed", "allowInsecureHttp"}
++        if (not isinstance(meta, dict)
++                or set(meta) != flags | {"schema", "kind", "selectedNode", "sha256"}
++                or meta["schema"] != "dev.xenoid.fleet.proxy-default/v1"
++                or meta["kind"] not in ("endpoint", "uri_list", "clash", "subscription")
++                or any(type(meta[k]) is not bool for k in flags)
++                or not isinstance(meta["selectedNode"], str) or len(meta["selectedNode"]) > 80
++                or any(ord(c) < 32 for c in meta["selectedNode"])):
++            raise ValueError
++        data = private_file("source.conf", 65536)
++        if hashlib.sha256(data).hexdigest() != meta["sha256"]:
++            raise ValueError
++        value = data.decode("utf-8")
++        if not value.strip() or any(ord(c) < 32 and c not in "\r\n\t" for c in value):
++            raise ValueError
++        return dict(kind=meta["kind"], value=value, enable=meta["enabled"],
++                    selected_node=meta["selectedNode"], udp_allowed=meta["udpAllowed"],
++                    ipv6_allowed=meta["ipv6Allowed"], allow_insecure_http=meta["allowInsecureHttp"])
++    finally:
++        os.close(fd)
++
++
+ def _failure(code: str) -> dict[str, Any]:
+     return {"ok": False, "code": code, "error": code}
+
+@@ -322,6 +377,50 @@ class ProxyController:
                  return _failure("agent_stale")
              time.sleep(min(0.25, remaining))
--
-+
+
 +    def _confirm_committed(
 +        self, checked: dict[str, Any], generation: int, runtime_epoch: str,
 +    ) -> dict[str, Any]:
@@ -1614,7 +1758,7 @@ index ef8666f9838cae6f16e808928c15a403d3562405..f763eabd1a743b8b792c837efb9de9d2
      def _converge(self, mutation: dict[str, Any], *, fresh_check: bool) -> dict[str, Any]:
          if mutation.get("ok") is not True:
              return mutation
-@@ -376,6 +420,8 @@ class ProxyController:
+@@ -376,6 +475,8 @@ class ProxyController:
                  )
              else:
                  checked = wait_for_proxy_check(self._daemon)
@@ -1623,3 +1767,26 @@ index ef8666f9838cae6f16e808928c15a403d3562405..f763eabd1a743b8b792c837efb9de9d2
              if checked.get("ok") is not True:
                  self._manager_call("proxy_quarantine", generation)
                  checked.setdefault("generation", generation)
+@@ -492,6 +593,22 @@ class ProxyController:
+             configured = status.get("configured")
+             if not isinstance(configured, bool):
+                 return _failure("daemon_response_invalid")
++            # Only the daemon's untouched, bound generation can inherit a default.
++            # A later explicit off/clear and a restored device always win.
++            if (not enabled and not configured and type(status.get("generation")) is int
++                    and status["generation"] == 0):
++                try:
++                    profile = _fleet_default(self._context.project_root)
++                except (OSError, ValueError, RecursionError):
++                    self._manager_call("proxy_quarantine", 0)
++                    return _failure("proxy_default_invalid")
++                if profile is not None:
++                    if (status.get("stateReadable") is not True
++                            or status.get("instanceId") != self._context.instance_id
++                            or not status.get("runtimeEpoch")):
++                        self._manager_call("proxy_quarantine", 0)
++                        return _failure("proxy_default_unbound")
++                    return self.set_source(**profile)
+             if not enabled:
+                 return self._release_direct(
+                     {

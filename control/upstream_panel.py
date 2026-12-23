@@ -195,6 +195,21 @@ def automation_files(ssh, files):
             "qa_profile_runtime.py": profiles, "qa_ui_reader.py": ui_reader}
 
 
+# Provision before the first native reconciliation can release the startup guard.
+PROXY_BOOTSTRAP_SHA256 = "4fdeae2f1bfc0df405a8f223f4cfdf57390e5f259cdf982ed06986ee749e1985"
+
+
+def stage_proxy_default(jobs, ssh, profile, log):
+    if profile is None:
+        return
+    log.check()
+    path = "/opt/xenoid-fleet/upstream/src/xenoid/proxy_controller.py"
+    proof = ssh.root(["sha256sum", "--", path], timeout=15, capture=512)
+    if proof.code or proof.stdout.split() != [PROXY_BOOTSTRAP_SHA256.encode(), path.encode()]:
+        raise RemoteError("Upgrade the official host before provisioning a managed proxy default")
+    jobs._configure_proxy_default(ssh, profile, log)
+
+
 def dispatch(jobs, host, ssh, action, ids, parameters, log):
     """Keep the original inventory owner checks and job cancellation machinery."""
     if not official(ssh):
@@ -216,6 +231,8 @@ def dispatch(jobs, host, ssh, action, ids, parameters, log):
         jobs._install_apk(host, ssh, ids, parameters, log, official_runtime=True)
         return True
     if action in ("proxy_status", "proxy_set", "proxy_off", "proxy_on"):
+        if action == "proxy_set":
+            stage_proxy_default(jobs, ssh, parameters.get("global_default"), log)
         jobs._proxy(ssh, action, ids, parameters, log)
         return True
     if action in ("create", "install"):
@@ -234,6 +251,7 @@ def dispatch(jobs, host, ssh, action, ids, parameters, log):
         raise RemoteError("Invalid device IDs")
     selector = ",".join(map(str, ids)) if ids else "all"
     if action in ("create", "install"):
+        stage_proxy_default(jobs, ssh, parameters.get("proxy_default"), log)
         arguments = ["create", selector]
     elif action == "delete":
         arguments = ["delete", selector, "--dry-run" if parameters["dry_run"] else "--yes"]

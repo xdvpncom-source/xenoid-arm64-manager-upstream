@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Runtime-free regression tests for the manifest-owned proxy underlay."""
 import copy
+import hashlib
 import importlib.util
 import ipaddress
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import Mock, call, patch
 
@@ -14,6 +17,7 @@ CORE = Path(sys.argv.pop(1)).resolve()
 sys.path.insert(0, str(CORE / "src"))
 from xenoid.backend.proxy import ProxyMixin
 from xenoid.backend.observe import _active_proxy_matches
+from xenoid.daemon_client import DaemonClient, wait_for_proxy_check
 from xenoid.proxy_controller import ProxyController
 
 SOURCE = CORE / "runtime" / "engine" / "xenoid-proxy-engine.py"
@@ -324,6 +328,263 @@ class CommittedProxyTests(unittest.TestCase):
             wait.return_value = result
             self.assertFalse(self.confirm()["ok"])
             wait.assert_called_once_with(self.client)
+
+
+class FleetDefaultTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.directory = self.root / "proxy-default"
+        self.manifest = self.directory / "manifest.json"
+        self.source = self.directory / "source.conf"
+        self.data = b"socks5://192.0.2.10:1080#node"
+        self.profile = dict(schema="dev.xenoid.fleet.proxy-default/v1", kind="uri_list",
+                            selectedNode="node", enabled=True, udpAllowed=False,
+                            ipv6Allowed=True, allowInsecureHttp=False,
+                            sha256=hashlib.sha256(self.data).hexdigest())
+        self.manager = Mock()
+        self.manager.context.project_root = self.root / "upstream"
+        self.manager.context.instance_id = self.manager.lease.instance_id = "instance"
+        self.manager.context.resource_tag = self.manager.lease.resource_tag = "tag"
+        self.manager.proxy_prerequisite.return_value = {"ok": True}
+        self.manager.proxy_quarantine.return_value = {"ok": True}
+        self.client = Mock()
+        self.client.proxy_status.return_value = dict(
+            ok=True, configured=False, enabled=False, generation=0, stateReadable=True,
+            instanceId="instance", runtimeEpoch="a" * 64)
+        self.client.proxy_source.return_value = dict(ok=True, generation=1, checkId=1)
+        self.controller = ProxyController(self.manager.context, self.manager.cfg,
+                                          self.manager.lease, self.manager, self.client)
+        self.controller._converge = Mock(return_value={"ok": True, "phase": "active"})
+        self.controller._release_direct = Mock(return_value={"ok": True, "phase": "off"})
+        self.calls = Mock()
+        self.calls.attach_mock(self.manager.proxy_quarantine, "quarantine")
+        self.calls.attach_mock(self.client.proxy_source, "publish")
+        self.calls.attach_mock(self.controller._converge, "verify")
+        self.calls.attach_mock(self.controller._release_direct, "direct")
+
+    def write_profile(self, **changes):
+        self.directory.mkdir(mode=0o700, exist_ok=True)
+        self.source.write_bytes(self.data)
+        self.source.chmod(0o600)
+        self.manifest.write_text(json.dumps(dict(self.profile, **changes)))
+        self.manifest.chmod(0o600)
+
+    def reconcile(self, uid=0, gid=0):
+        # Keep the actual open, mode, size and link checks, even on non-root CI.
+        original = os.fstat
+
+        def owned(fd):
+            st = original(fd)
+            return os.stat_result(st[:4] + (uid, gid) + st[6:])
+
+        with patch("xenoid.proxy_controller._FLEET_ROOT", self.root), \
+                patch("xenoid.proxy_controller.operation_lock_is_held", return_value=True), \
+                patch("xenoid.proxy_controller.os.fstat", owned):
+            return self.controller.reconcile_desired()
+
+    def rejected(self, code="proxy_default_invalid", **ownership):
+        self.calls.reset_mock()
+        result = self.reconcile(**ownership)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["code"], code)
+        self.assertEqual(self.calls.mock_calls, [call.quarantine(0)])
+
+    def test_initial_publish_is_guarded_and_requires_verification(self):
+        self.write_profile()
+        for proof in (dict(ok=True, phase="active"), dict(ok=False, code="probe_failed")):
+            with self.subTest(proof=proof):
+                self.calls.reset_mock()
+                self.controller._converge.return_value = proof
+                self.assertEqual(self.reconcile(), proof)
+                self.assertEqual(self.calls.mock_calls, [
+                    call.quarantine(),
+                    call.publish("uri_list", self.data.decode(), True, selected_node="node",
+                                 udp_allowed=False, allow_insecure_http=False, ipv6_allowed=True),
+                    call.verify(self.client.proxy_source.return_value, fresh_check=True),
+                ])
+
+    def test_failed_guard_never_publishes_or_releases(self):
+        self.write_profile()
+        self.manager.proxy_quarantine.return_value = {"ok": False, "code": "engine_unavailable"}
+        self.assertEqual(self.reconcile()["code"], "engine_unavailable")
+        self.assertEqual(self.calls.mock_calls, [call.quarantine()])
+
+    def test_explicit_disabled_default_is_saved_before_off(self):
+        self.write_profile(enabled=False)
+        self.assertEqual(self.reconcile()["phase"], "off")
+        self.assertEqual(self.calls.mock_calls, [
+            call.quarantine(),
+            call.publish("uri_list", self.data.decode(), False, selected_node="node",
+                         udp_allowed=False, allow_insecure_http=False, ipv6_allowed=True),
+            call.direct(self.client.proxy_source.return_value, configured=True),
+        ])
+
+    def test_absent_policy_or_unmanaged_project_keeps_native_behavior(self):
+        self.assertEqual(self.reconcile()["phase"], "off")
+        self.write_profile()
+        self.manager.context.project_root = self.root / "other"
+        self.assertEqual(self.reconcile()["phase"], "off")
+        self.assertEqual(self.calls.mock_calls,
+                         [call.direct({"ok": True, "generation": 0}, configured=False)] * 2)
+
+    def test_existing_enabled_off_or_cleared_instances_keep_their_choice(self):
+        self.write_profile(schema="invalid")  # None of these should read the default.
+        for configured, enabled in ((True, True), (True, False), (False, False)):
+            with self.subTest(configured=configured, enabled=enabled):
+                self.calls.reset_mock()
+                self.client.proxy_status.return_value.update(
+                    generation=5, checkId=7, configured=configured, enabled=enabled)
+                self.assertTrue(self.reconcile()["ok"])
+                expected = (call.verify(dict(ok=True, generation=5, checkId=7, enabled=True),
+                                        fresh_check=True) if enabled else
+                            call.direct(dict(ok=True, generation=5), configured=configured))
+                self.assertEqual(self.calls.mock_calls, [expected])
+
+    def test_unbound_initial_state_cannot_inherit(self):
+        self.write_profile()
+        for changes in (dict(instanceId="other"), dict(runtimeEpoch=""), dict(stateReadable=False)):
+            with self.subTest(changes=changes), patch.dict(self.client.proxy_status.return_value, changes):
+                self.rejected("proxy_default_unbound")
+
+    def test_malformed_or_changed_profile_stays_quarantined(self):
+        for changes in (dict(enabled=1), dict(extra=True), dict(sha256="0" * 64),
+                        dict(kind="unknown"), dict(selectedNode="bad\nname"),
+                        dict(schema="other"), dict(udpAllowed="false")):
+            with self.subTest(changes=changes):
+                self.write_profile(**changes)
+                self.rejected()
+        self.manifest.write_bytes(b"{")
+        self.rejected()
+        for data in (b"\xff", b"\x00bad", b"  ", b"a" * 65537):
+            with self.subTest(length=len(data)):
+                self.data = data
+                self.write_profile(sha256=hashlib.sha256(data).hexdigest())
+                self.rejected()
+
+    def test_unsafe_ownership_permissions_or_file_type_stays_quarantined(self):
+        self.write_profile()
+        self.rejected(uid=1000)
+        self.rejected(gid=1000)
+        for path, mode in ((self.directory, 0o700), (self.manifest, 0o600), (self.source, 0o600)):
+            with self.subTest(path=path.name):
+                path.chmod(mode | 0o040)
+                self.rejected()
+                path.chmod(mode)
+        link = self.root / "extra"
+        os.link(self.source, link)
+        self.rejected()
+        self.source.unlink()
+        self.rejected()
+        self.source.symlink_to(link)
+        self.rejected()
+
+
+class ProxyCheckRetryTests(unittest.TestCase):
+    def setUp(self):
+        caps = {f"v{v}{kind}Proxy": kind != "Udp"
+                for v in (4, 6) for kind in ("Dns", "Tcp", "Udp")}
+        self.ready = dict(
+            ok=True, schemaVersion=2, stateReadable=True, stateError=None,
+            enabled=True, configured=True, instanceId="instance", runtimeEpoch="a" * 64,
+            generation=3, checkId=7, sourceKind="endpoint", selectedNode="",
+            udpAllowed=False, ipv6Allowed=True, allowInsecureHttp=False, quarantined=False,
+            report=dict(checkId=7, generation=3, phase="active", dataPlaneVerified=True,
+                        structuralApplied=True, capabilities=caps, errorCode=""),
+            probe=dict(checkId=7, elapsedMs=50, errorCode="", capabilities=caps.copy()))
+        self.pending = dict(self.ready, report=None, probe=None)
+
+    def error(self, field, code):
+        return dict(self.pending, **{field: dict(self.ready[field], errorCode=code)})
+
+    def wait(self, *polls, timeout=5.0, allocate=False):
+        # Use the real daemon response validators and a virtual clock. Exhausted
+        # fixtures repeat the last response, as a stalled agent would.
+        client = DaemonClient.__new__(DaemonClient)
+        client._context = Mock(instance_id="instance")
+        client.proxy_check = Mock(return_value=dict(ok=True, generation=3, checkId=7))
+        statuses = iter(([dict(self.pending, checkId=6)] if allocate else [])
+                        + [self.pending, *polls])
+        client._proxy_request = Mock(side_effect=lambda *a, **k: next(statuses, polls[-1]))
+        self.elapsed = 0.0
+
+        def sleep(seconds):
+            self.assertGreater(seconds, 0)
+            self.elapsed += seconds
+            self.assertLessEqual(self.elapsed, min(timeout, 65.0))
+
+        expected = {} if allocate else dict(expected_generation=3, expected_check_id=7,
+                                              expected_runtime_epoch=self.ready["runtimeEpoch"])
+        with patch("xenoid.daemon_client.time") as clock:
+            clock.monotonic.side_effect = lambda: self.elapsed
+            clock.sleep.side_effect = sleep
+            result = wait_for_proxy_check(client, timeout=timeout, **expected)
+        self.assertEqual(client.proxy_check.call_count, int(allocate))
+        for request in client._proxy_request.call_args_list:
+            budget = request.kwargs.get("timeout")
+            if budget is not None:
+                self.assertGreater(budget, 0)
+                self.assertLessEqual(budget, min(timeout, 10.0))
+        return result
+
+    def test_transient_errors_recover_on_the_original_check_only(self):
+        for field in ("report", "probe"):
+            for code in ("probe_timeout", "proxy_outbound_unavailable"):
+                with self.subTest(field=field, code=code):
+                    result = self.wait(self.error(field, code), self.pending, self.ready,
+                                       allocate=field == "report")
+                    self.assertGreater(self.elapsed, 0)
+                    self.assertEqual(result, dict(self.ready, checkCompleted=True))
+
+    def test_retries_obey_caller_deadline_and_one_grace_window(self):
+        for timeout in (0, 2.25, 300):
+            with self.subTest(timeout=timeout):
+                result = self.wait(self.error("probe", "probe_timeout"),
+                                   self.error("report", "proxy_outbound_unavailable"), timeout=timeout)
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["code"], "proxy_outbound_unavailable" if timeout else "probe_timeout")
+                self.assertEqual(self.elapsed, min(timeout, 65))
+        result = self.wait(self.error("probe", "probe_timeout"), self.pending, timeout=300)
+        self.assertEqual(result["code"], "proxy_check_timeout")
+        self.assertEqual(self.elapsed, 65)
+
+    def test_changed_binding_or_disabled_state_interrupts_retry(self):
+        for change, code in ((dict(instanceId="other"), "instance_identity_mismatch"),
+                             (dict(runtimeEpoch="b" * 64), "runtime_epoch_mismatch"),
+                             (dict(generation=4), "agent_stale"), (dict(checkId=8), "agent_stale"),
+                             (dict(enabled=False), "proxy_disabled")):
+            with self.subTest(change=change):
+                result = self.wait(self.error("report", "probe_timeout"),
+                                   dict(self.ready, **change), self.ready)
+                self.assertEqual(result["code"], code)
+
+    def test_hard_errors_win_over_transient_failure(self):
+        for field in ("probe", "report"):
+            other = "probe" if field == "report" else "report"
+            for reason, code in (("engine_quarantined", "engine_quarantined"),
+                                 ("not a code", "data_plane_unverified")):
+                with self.subTest(field=field, reason=reason):
+                    failed = self.error(other, "probe_timeout")
+                    failed[field] = dict(self.ready[field], errorCode=reason)
+                    result = self.wait(failed, self.ready)
+                    self.assertEqual(result["code"], code)
+                    self.assertEqual(self.elapsed, 0)
+
+    def test_recovery_requires_matching_report_and_full_probe(self):
+        for field, change in (
+            ("probe", None), ("report", None), ("report", dict(checkId=6)),
+            ("probe", dict(checkId=6)), ("report", dict(generation=2)),
+            ("report", dict(dataPlaneVerified=False)), ("report", dict(structuralApplied=False)),
+            ("report", dict(phase="applying")), ("report", dict(capabilities={})),
+            ("probe", dict(elapsedMs=-1)), ("probe", dict(capabilities={})),
+        ):
+            with self.subTest(field=field, change=change):
+                incomplete = self.ready.copy()
+                incomplete[field] = None if change is None else dict(self.ready[field], **change)
+                result = self.wait(self.error("probe", "probe_timeout"), incomplete, timeout=2)
+                self.assertFalse(result["ok"])
+                self.assertNotIn("checkCompleted", result)
 
 
 if __name__ == "__main__":

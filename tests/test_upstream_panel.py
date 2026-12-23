@@ -58,6 +58,35 @@ class BindingTests(unittest.TestCase):
         self.assertEqual(self.jobs._fleet.call_args.args[1], ["create", "1,3"])
         self.jobs._install.assert_not_called()
 
+    def proxy_proof(self):
+        return result((panel.PROXY_BOOTSTRAP_SHA256 +
+                       "  /opt/xenoid-fleet/upstream/src/xenoid/proxy_controller.py\n").encode())
+
+    def test_create_stages_default_before_first_boot(self):
+        self.ssh.root.side_effect = [result(profile), self.proxy_proof()]
+        default = {"enabled": True, "udpAllowed": False}
+        self.assertTrue(self.dispatch("create", [1], proxy_default=default))
+        self.jobs._configure_proxy_default.assert_called_once_with(self.ssh, default, self.log)
+        calls = [c[0] for c in self.jobs.method_calls]
+        self.assertLess(calls.index("_configure_proxy_default"), calls.index("_fleet"))
+
+    def test_global_set_stages_for_future_devices_only_when_requested(self):
+        self.ssh.root.side_effect = [result(profile), result(profile), self.proxy_proof()]
+        self.assertTrue(self.dispatch("proxy_set", [1]))
+        self.jobs._configure_proxy_default.assert_not_called()
+        self.assertTrue(self.dispatch("proxy_set", [1], global_default={"enabled": True}))
+        self.jobs._configure_proxy_default.assert_called_once()
+
+    def test_unsupported_host_or_failed_staging_blocks_managed_boot(self):
+        self.ssh.root.side_effect = [result(profile), result(b"unknown"), result(profile), self.proxy_proof()]
+        with self.assertRaises(RuntimeError):
+            self.dispatch("create", [1], proxy_default={"enabled": True})
+        self.jobs._configure_proxy_default.assert_not_called()
+        self.jobs._configure_proxy_default.side_effect = RuntimeError("stage failed")
+        with self.assertRaises(RuntimeError):
+            self.dispatch("create", [1], proxy_default={"enabled": True})
+        self.jobs._fleet.assert_not_called()
+
     def test_install_guard_existing_inventory(self):
         self.ssh.root.return_value = result(b"legacy")
         self.jobs._present.return_value = False
