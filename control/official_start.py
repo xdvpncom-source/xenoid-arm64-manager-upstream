@@ -419,11 +419,14 @@ def _converge(guest, current, deadline, identity):
 
         phase = guard_resume()
         google = error == 'google_services_runtime_not_ready' and phase == 'camera_converged'
-        if error in ('rootd_unavailable', 'rootd_deploy_failed', 'component_deploy_failed'):
+        if error in ('rootd_unavailable', 'rootd_deploy_failed', 'component_deploy_failed',
+                     'daemon_activity_launch_failed'):
             # Native bootstrap's rootd attempts share one 30s budget. Under
             # load it can expire while ADB and the daemon are already up.
-            # ADB can also drop during the deployment of verified components.
-            # Re-enter the native step, never deploy a component ourselves.
+            # ADB can also drop during verified deployment or while the
+            # daemon's bootstrap Activity is starting. A missing reply does
+            # not prove the Activity failed. The native executor rechecks
+            # the running service before it decides whether to launch it.
             allowed = ('live_resolved',) if error == 'component_deploy_failed' else (
                 'live_resolved', 'components_deployed')
             _check(phase in allowed, _control_failure(result))

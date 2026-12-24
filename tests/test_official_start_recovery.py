@@ -134,6 +134,43 @@ class Recovery(unittest.TestCase):
         self.manager.quiesce_owned_container.assert_called_once()
         self.manager.daemon_client.return_value.health.assert_called_once()
 
+    def test_unacknowledged_daemon_activity_restores_transport_before_resume(self):
+        self.interrupted('daemon_activity_launch_failed')
+        self.manager.adb.side_effect = [ready, offline, ready]
+        self.manager.adb_disconnect.return_value = dict(ok=True)
+        self.manager.adb_connect.return_value = dict(ok=True)
+        with patch('time.sleep'):
+            reboot(self.guest)
+        self.manager.adb_connect.assert_called_once_with()
+        self.assertEqual(self.manager.forward_daemon_port.call_count, 2)
+        self.assertEqual(self.executor.run.call_args_list[-1], self.executor.run.call_args_list[-2])
+        self.assertEqual(self.executor.run.call_count, 3)
+        self.manager.quiesce_owned_container.assert_called_once()
+        self.manager.start_owned_container.assert_called_once()
+        self.case.tun.assert_called_once()
+
+    def test_daemon_activity_retry_does_not_reset_a_recovered_shell(self):
+        self.interrupted('daemon_activity_launch_failed', 'components_deployed')
+        with patch('time.sleep') as wait:
+            reboot(self.guest)
+        wait.assert_called_once_with(5)
+        self.manager.adb_disconnect.assert_not_called()
+        self.assertEqual(self.executor.run.call_count, 3)
+
+    def test_late_daemon_activity_failure_is_not_an_initial_bootstrap(self):
+        self.interrupted('daemon_activity_launch_failed', 'camera_converged')
+        with self.assertRaisesRegex(RuntimeError, '^control_unavailable_daemon_activity_launch_failed$'):
+            reboot(self.guest)
+        self.assertEqual(self.executor.run.call_count, 2)
+        self.case.tun.assert_not_called()
+
+    def test_daemon_launch_retry_requires_the_original_instance(self):
+        self.interrupted('daemon_activity_launch_failed')
+        with patch('time.sleep', side_effect=lambda _: self.case.current['State'].update(StartedAt='newer')):
+            with self.assertRaisesRegex(RuntimeError, 'container_changed'):
+                reboot(self.guest)
+        self.assertEqual(self.executor.run.call_count, 2)
+
     def test_native_deploy_can_settle_after_a_slow_boot(self):
         self.interrupted('rootd_deploy_failed')
         with patch('time.sleep') as wait:
