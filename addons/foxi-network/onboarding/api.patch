@@ -1,0 +1,89 @@
+--- a/fleet-network.php
++++ b/fleet-network.php
+@@ -8,6 +8,21 @@
+ }
++function acknowledge_network_update($slots, $raw) {
++    // A queued manifest is not yet a usable network profile. Keep the
++    // old receipt for other senders and explicitly confirm active markers.
++    $ready = true;
++    foreach ($slots as $digest) {
++        $state = @lstat('/etc/xdvpn/foxi32-tcp-only/'.$digest);
++        if (!$state || $state['uid'] !== 0 || $state['mode'] !== 0100640 ||
++            $state['nlink'] !== 1 || $state['size'] !== 0) {
++            $ready = false;
++            break;
++        }
++    }
++    header('X-Xenoid-Active: '.($ready ? 'yes' : 'pending'));
++    echo hash('sha256', $raw);
++}
+ if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') reject_network_update(405);
+ $len = (int)($_SERVER['CONTENT_LENGTH'] ?? 0);
+-if ($len < 100 || $len > 9216) reject_network_update(413);
+-$raw = file_get_contents('php://input', false, null, 0, 9217);
++if ($len < 100 || $len > 262144) reject_network_update(413);
++$raw = file_get_contents('php://input', false, null, 0, 262145);
+ if (!is_string($raw) || strlen($raw) !== $len) reject_network_update(400);
+@@ -22,3 +37,12 @@
+     !is_int($doc['time'] ?? null) || abs(time() - $doc['time']) > 90 ||
+-    !is_array($doc['slots'] ?? null) || count($doc['slots']) > 72) reject_network_update();
++    !is_array($doc['slots'] ?? null) || count($doc['slots']) > 2048) reject_network_update();
++$seen = [];
++foreach ($doc['slots'] as $pair => $digest) {
++    if (!is_string($pair) ||
++        !preg_match('/\A([1-9][0-9]{0,9}):([1-9][0-9]?|100)\z/', $pair, $parts) ||
++        (int)$parts[1] > 2147483647 || !is_string($digest) ||
++        !preg_match('/\A[a-f0-9]{64}\z/', $digest) || isset($seen[$digest]))
++        reject_network_update();
++    $seen[$digest] = true;
++}
+ $dir = '/var/lib/xdvpn-foxi-network/inbox/';
+@@ -29,5 +53,5 @@
+ if (is_file($dst)) {
+-    $old = file_get_contents($dst, false, null, 0, 9217);
++    $old = file_get_contents($dst, false, null, 0, 262145);
+     if ($old === $raw) {
+-        echo hash('sha256',$raw);
++        acknowledge_network_update($doc['slots'], $raw);
+         exit;
+@@ -45,2 +69,2 @@
+ }
+-echo hash('sha256',$raw);
++acknowledge_network_update($doc['slots'], $raw);
+--- a/publish.py
++++ b/publish.py
+@@ -8,3 +8,5 @@
+ pub=Path('/opt/xdvpn-foxi-network/registry.pub')
+-scope={'%d:%d'%(h,d) for h in [*range(1,23),24] for d in range(1,1+{10:4,22:7,24:1}.get(h,3))}
++def valid_pair(pair):
++    match=re.fullmatch(r'([1-9][0-9]{0,9}):([1-9][0-9]?|100)',pair)
++    return bool(match) and int(match[1])<=2147483647
+ def check(ok):
+@@ -12,3 +14,3 @@
+ def verify(encoded,now):
+-    check(100<=len(encoded)<=9216)
++    check(100<=len(encoded)<=262144)
+     b=base64.b64decode(encoded,validate=True)
+@@ -16,3 +18,3 @@
+     doc=json.loads(b[64:])
+-    check(doc['policy']=='foxi32-picker-v1' and doc['version']==1)
++    check(type(doc)==dict and doc['policy']=='foxi32-picker-v1' and type(doc['version']) is int and doc['version']==1)
+     check(type(doc['time']) is int and doc['time']<=now+90)
+@@ -20,4 +22,5 @@
+     if pairs==[]:doc['slots']=pairs={}
+-    check(type(pairs)==dict and set(pairs)<=scope and len(set(pairs.values()))==len(pairs))
+-    check(all(re.fullmatch('[a-f0-9]{64}',v) for v in pairs.values()))
++    check(type(pairs)==dict and len(pairs)<=2048 and all(valid_pair(k) for k in pairs))
++    check(all(isinstance(v,str) and re.fullmatch('[a-f0-9]{64}',v) for v in pairs.values()))
++    check(len(set(pairs.values()))==len(pairs))
+     return doc
+@@ -26,3 +29,3 @@
+         check(stat.S_ISREG(os.fstat(f.fileno()).st_mode))
+-        return verify(f.read(9217),now)
++        return verify(f.read(262145),now)
+ def save(p,doc):
+@@ -65,3 +68,3 @@
+             candidate=fetch(now)
+-            check(candidate['time']>=prev['time'])
++            check(candidate['time']>prev['time'] or candidate==prev or (candidate['time']==prev['time']<now-1200 and not prev['slots']))
+             if candidate['time']>prev['time']:check(candidate['time']>=now-150)

@@ -11,6 +11,7 @@ install_only=0
 accept_licenses=0
 artifact_archive=
 artifact_sha=
+seed=()
 fail() { printf 'xenoid upstream installer: %s\n' "$*" >&2; exit 1; }
 usage() {
     cat <<'EOF'
@@ -22,6 +23,7 @@ Install pinned official Xenoid on fresh Ubuntu 24.04 ARM64. Source builds use
 normal root HOME, validated SDK/NDK/Rust/Gradle and original ArtifactBuilder.
   --install-only                  Prepare and build without creating devices.
   --accept-android-licenses        Accept Android SDK licenses unattended.
+  --build-seed DIR SDK_SHA GRADLE_SHA  Restore pinned build dependencies before setup.
   --artifact-archive FILE          Import a matching genuine build archive.
   --artifact-sha256 SHA256         Required independently trusted archive digest.
 Run from a clone or unpacked release containing the installer and helpers.
@@ -37,6 +39,8 @@ while (( $# )); do
     case "$1" in
         --install-only) install_only=1; shift ;;
         --accept-android-licenses|--accept-android-sdk-licenses) accept_licenses=1; shift ;;
+        --build-seed) (( $# >= 4 )) || fail 'Expected build directory and two SHA-256 values.'
+            seed=("$2" "$3" "$4"); shift 4 ;;
         --artifact-archive) (( $# >= 2 )) || fail 'Missing archive path.'; artifact_archive=$2; shift 2 ;;
         --artifact-sha256) (( $# >= 2 )) || fail 'Missing archive digest.'; artifact_sha=$2; shift 2 ;;
         --help|-h) usage; exit 0 ;;
@@ -143,6 +147,9 @@ install -o root -g root -m 0755 "$source_tree/scripts/upstream-compatibility.py"
 install -o root -g root -m 0644 "$source_tree/patches/regeneration-compat.json" "$prefix/regeneration-compat.json"
 install -o root -g root -m 0644 "$source_tree/patches/regeneration-compat.patch" "$prefix/regeneration-compat.patch"
 python3 -IB "$prefix/upstream-compatibility.py" apply --upstream "$upstream"
+if (( ${#seed[@]} )); then
+    python3 -IB "$source_tree/control/build_seed.py" "${seed[@]}"
+fi
 XENOID_ACCEPT_ANDROID_SDK_LICENSES=$accept_licenses bash "$source_tree/install-toolchain.sh" "$prefix/toolchain"
 install -o root -g root -m 0755 "$source_tree/scripts/upstream-run.py" "$prefix/upstream-run.py"
 install -o root -g root -m 0755 "$source_tree/scripts/package-upstream-build.py" "$prefix/package-upstream-build.py"
@@ -165,6 +172,14 @@ if [[ -n $artifact_archive ]]; then
     # independently supplied archive digest and every original artifact.
     install -o root -g root -m 0600 -- "$artifact_archive" "$stage/upstream-build.tar.xz"
     "${runner[@]}" package-build install --archive "$stage/upstream-build.tar.xz" --sha256 "$artifact_sha" --upstream "$upstream"
+fi
+# The link step uses three libraries from the upstream build image. The
+# Android guest keeps the selected Android 15 digest.
+if [[ -z $artifact_archive ]]; then
+    build_image=redroid/redroid@sha256:5a42a569ee1d7c71796c0385e906cbaa4c3e0a162a56d9f26b29bdb1befac13b
+    docker --context default image inspect "$build_image" >/dev/null 2>&1 ||
+        docker --context default pull --platform linux/arm64 "$build_image"
+    (cd "$upstream" && bash scripts/platform-libs.sh libbinder_ndk.so libcamera_metadata.so libcutils.so)
 fi
 # The original builder validates all current source/tool identities and objects.
 "${runner[@]}" build

@@ -14,12 +14,14 @@ import tarfile
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-HOST = ('install.sh', 'install-toolchain.sh', 'scripts/repair-merged-lib64.py',
+BOOT = ('deploy/xenoid-qa-zram', 'deploy/xenoid-qa-zram.default', 'deploy/xenoid-qa-zram.service')
+HELPERS = ('first_boot.py', 'device_enrollment.py', 'build_seed.py')
+HOST = BOOT + ('control/build_seed.py', 'install.sh', 'install-toolchain.sh', 'scripts/repair-merged-lib64.py',
         'scripts/upstream-run.py', 'scripts/package-upstream-build.py',
         'scripts/upstream-compatibility.py', 'patches/regeneration-compat.json',
         'patches/regeneration-compat.patch',
         'control/android_tun.py', 'control/android_webview.py', 'control/upstream_lifecycle.py', 'xenoid-fleet')
-RELEASE = HOST + ('install-controller.sh', 'control/install_upstream_panel.py',
+RELEASE = HOST + tuple('control/' + x for x in HELPERS if x != 'build_seed.py') + ('install-controller.sh', 'control/install_upstream_panel.py',
                   'control/upstream_panel.py', 'control/upstream_worker.py',
                   'control/apk_upload_progress.py', 'control/apk_progress/upload.js',
                   'control/apk_progress/upload.css',
@@ -27,6 +29,8 @@ RELEASE = HOST + ('install-controller.sh', 'control/install_upstream_panel.py',
 ORIGINAL = ('jobs.py', 'preview_remote.py', 'device_scripts.py')
 ADDED = ('upstream_panel.py', 'official-host.tar.gz', 'upstream_worker.py', 'upstream_regeneration.py')
 PREVIOUS_ADDED = ('upstream_panel.py', 'official-host.tar.gz', 'upstream_worker.py')
+BRIDGE_ADDED = ADDED
+ADDED += HELPERS
 PREPARE = '        result = ssh.root(["python3", "-c", INSTALL], stdin=json.dumps(files).encode(), timeout=35, capture=4096)'
 BACKUP = '.xenoid-upstream-v1'
 GRAPHICS_SHA256 = "311aef17df2d13d20d8a1edb5155b3f1caa6565d7206e6fb0c288cf56d8eaefb"
@@ -41,7 +45,12 @@ OLD = '''                    proof, verified = install_apk_with_readback(
                         self, ssh, host_id, device_id, identity, previous, old_apk,
                         new_apk, parameters, target, log)
 '''
-NEW = '''                    import upstream_panel
+NEW = '''                    if parameters.get("enrollment_only"):
+                        expected = parameters["identities"][host_id][device_id]
+                        if (not official_runtime or previous is not None or not expected.get("container_id")
+                                or expected["container_id"] != identity.get("container_id")):
+                            raise RemoteError("Android runtime or APK binding changed before enrollment")
+                    import upstream_panel
                     if upstream_panel.official(ssh) != official_runtime:
                         raise RemoteError("Host runtime changed during APK deployment")
                     if official_runtime:
@@ -96,7 +105,11 @@ def build(originals, converter):
     jobs = once(originals['jobs.py'].decode(), OPERATE, OPERATE + ROUTE)
     jobs = once(jobs, APKMETHOD, APKMETHOD.replace('log):', 'log, *, official_runtime=False):'))
     call = 'self._transfer_apk(ssh, host["id"], {device_id: current[device_id] for device_id in eligible}, parameters, log)'
-    jobs = once(jobs, call, call[:-1] + ', official_runtime=official_runtime)')
+    after_install = """
+        if official_runtime and parameters.get("enrollment_only"):
+            from device_enrollment import warm_network
+            warm_network(self, host["id"], ssh, parameters, log)"""
+    jobs = once(jobs, call, call[:-1] + ', official_runtime=official_runtime)' + after_install)
     jobs = once(jobs, TRANSFER, TRANSFER.replace('log):', 'log, *, official_runtime=False):'))
     jobs = once(jobs, OLD, NEW)
     preview = once(originals['preview_remote.py'].decode(), WORKERS, ECO)
@@ -107,6 +120,7 @@ def build(originals, converter):
              'upstream_regeneration.py': read(ROOT/'control/upstream_regeneration.py'),
              'upstream_panel.py': read(ROOT/'control/upstream_panel.py'),
              'official-host.tar.gz': archive()}
+    files.update({name: read(ROOT/'control'/name) for name in HELPERS})
     for name in files:
         if name.endswith('.py'):
             compile(files[name], name, 'exec')
@@ -184,7 +198,8 @@ def apply(root, *, check=False, rollback=False):
         manifest = json.loads(read(backup/'manifest.json'))
         need(digests(old) == manifest['before'], 'Backup content changed')
         after = manifest['after']
-        allowed = (set(ORIGINAL + PREVIOUS_ADDED), set(ORIGINAL + ADDED))
+        allowed = tuple(set(ORIGINAL + variant) for variant in (
+            PREVIOUS_ADDED, BRIDGE_ADDED, PREVIOUS_ADDED + HELPERS, ADDED))
         need(set(after) in allowed, 'Invalid backup manifest')
         managed_added = tuple(key for key in after if key not in ORIGINAL)
         for key in after:

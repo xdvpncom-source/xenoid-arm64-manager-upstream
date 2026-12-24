@@ -28,6 +28,7 @@ class BindingTests(unittest.TestCase):
     def setUp(self):
         self.log, self.jobs, self.ssh = Mock(), Mock(), Mock()
         self.ssh.root.return_value = result(profile)
+        self.jobs._inventory.return_value = []
         self.host = {"id": 5, "devices": []}
         self.row = dict(id=2, instance_id="abc", resource_tag="123", status="running", container_id="f"*64)
         self.receipt = dict(schema="dev.xenoid.research-app/v1", action="install",
@@ -36,6 +37,73 @@ class BindingTests(unittest.TestCase):
 
     def dispatch(self, action, ids, **params):
         return panel.dispatch(self.jobs, self.host, self.ssh, action, ids, params, self.log)
+
+    def test_safe_cold_retry_preserves_committed_device(self):
+        calls = []
+        def attempt(ssh, args, log, **kwargs):
+            calls.append(args)
+            if len(calls) == 1:
+                stream = log.ring()
+                stream(b"convergence_image_")
+                stream(b"input_unavailable")
+                raise RuntimeError("xenoid-fleet exited with status 1")
+
+        self.jobs._fleet.side_effect = attempt
+        self.jobs._inventory.side_effect = [[], [self.row], [self.row], [self.row]]
+        with patch("time.sleep"):
+            self.assertTrue(self.dispatch("create", [2]))
+        self.assertEqual(calls, [["create", "2"], ["create", "2"]])
+
+    def test_changed_device_or_non_image_error_is_not_retried(self):
+        for changed in (False, True):
+            def attempt(ssh, args, log, **kwargs):
+                if changed:
+                    log.ring()(b"convergence_image_input_unavailable")
+                raise RuntimeError("xenoid-fleet exited with status 1")
+
+            self.jobs._fleet.reset_mock()
+            self.jobs._fleet.side_effect = attempt
+            self.jobs._inventory.side_effect = [[], [self.row], [dict(self.row, instance_id="other")]]
+            with patch("time.sleep"), self.assertRaises(RuntimeError):
+                self.dispatch("create", [2])
+            self.jobs._fleet.assert_called_once()
+
+    def test_verified_partial_can_resume_install_without_reboot(self):
+        self.ssh.root.side_effect = [result(b"", 2), result(b"resume"), result(b"resume"), result(profile)]
+        self.jobs._present.return_value = False
+        prepare = Mock(return_value=self.ssh)
+        install = Mock()
+        with patch.dict(sys.modules, {"first_boot": SimpleNamespace(prepare=prepare)}), \
+                patch.dict(panel.dispatch.__globals__, install=install), \
+                patch.object(Path, "read_bytes", return_value=b"fixture"):
+            self.assertTrue(self.dispatch("install", [], count=0))
+        self.assertFalse(prepare.call_args.kwargs["fresh"])
+        install.assert_called_once()
+        self.jobs._fleet.assert_not_called()
+
+    def test_cold_committed_before_container_allocation(self):
+        tag = "a" * 12
+        device = dict(id=1, instance_id=None, resource_tag=tag, status="stopped",
+                      container_id=None, detail="No owned runtime container is present.")
+        registry = dict(instanceName="phone-1", instanceId="12345678", resourceTag=tag, state="committed")
+        service = SimpleNamespace(native_registry=Mock(return_value=[registry]),
+                                  owned_containers=Mock(return_value=[]))
+        with patch.dict(sys.modules, {"jobs": service}):
+            self.assertEqual(panel._cold_allocations(self.ssh, {1: device}, [1]),
+                             {1: ("12345678", tag, None)})
+            service.owned_containers.return_value = [[None] * 4 + ["phone-1", "", tag, ""]]
+            with self.assertRaises(RuntimeError):
+                panel._cold_allocations(self.ssh, {1: device}, [1])
+            service.owned_containers.return_value = []
+            registry["state"] = "pending"
+            with self.assertRaises(RuntimeError):
+                panel._cold_allocations(self.ssh, {1: device}, [1])
+
+    def test_existing_or_unrecognized_host_never_uses_resume(self):
+        self.ssh.root.side_effect = [result(b"", 2), result(b"unsafe", 2)]
+        with self.assertRaises(RuntimeError):
+            self.dispatch("install", [], count=1)
+        self.jobs._fleet.assert_not_called()
 
     def test_exact_runtime(self):
         self.assertTrue(panel.official(self.ssh))

@@ -13,8 +13,9 @@ BASE = Path("/opt/xenoid-foxi-network")
 HERE = Path(__file__).resolve().parent
 DEBUG_APK_SHA256 = "99c151f5f6ed87661cef7b564c7fe03a1b5c1d6e46e2aad6c9df7d132246816a"
 PINS = {
-    "host.py": "12bef7f58e7ebffe8ed840fef388ea2f221632c632dffaeb1430858a815e8e29",
-    "inventory.py": "42883cfd9d20282fab6cf03b2ddb51fb4b71ac186708785df34d8e43c7b8d1bb",
+    "host.py": "040c9c802ed1abe7b5765acc529038b84c3b8bdab21cf24fc3deb3be2a89c186",
+    "inventory.py": "277be0b22553ead87d963881fca539f2943f8ed077bfd775bc6cdf0a456ddc59",
+    "network_slots.py": "73d100118ed116c1c38badb5fe19bdb7c9e6670adcad5b4d5f53c4b7ba171861",
 }
 
 

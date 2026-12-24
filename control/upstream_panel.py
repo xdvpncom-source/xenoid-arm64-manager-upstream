@@ -210,13 +210,146 @@ def stage_proxy_default(jobs, ssh, profile, log):
     jobs._configure_proxy_default(ssh, profile, log)
 
 
+def _install_state(ssh):
+    # A previous build can fail after writing upstream-run.py. Permit resuming
+    # only the pinned installer, with no runtime descriptor, launcher or leases.
+    script = """set -eu
+p=/opt/xenoid-fleet
+for f in "$p/official-upstream.json" "$p/xenoid-fleet" /usr/local/bin/xenoid-fleet /root/.xenoid; do
+    if test -e "$f" || test -L "$f"; then exit 2; fi
+done
+test ! -L "$p"
+if ! test -e "$p"; then echo fresh; exit 0; fi
+test -d "$p"
+test "$(stat -c '%u:%g:%a' "$p")" = 0:0:755
+f="$p/.official-install-revision"
+test -f "$f" && test ! -L "$f" || exit 2
+test "$(stat -c '%u:%g:%a' "$f")" = 0:0:644
+test "$(cat "$f")" = "$1"
+echo resume
+"""
+    result = ssh.root(["sh", "-c", script, "fleet", PIN], timeout=15, capture=512)
+    state = result.stdout.strip()
+    if result.code or state not in (b"fresh", b"resume"):
+        raise RemoteError("Existing installation is not an empty pinned build")
+    return state
+
+
+class _CreationLog:
+    """Observe only a whitelisted failure, without retaining native logs."""
+    marker = b"convergence_image_input_unavailable"
+
+    def __init__(self, sink):
+        self.sink = sink
+        self.retryable = False
+
+    def ring(self):
+        downstream = self.sink.ring()
+        tail = b""
+
+        def observe(chunk):
+            nonlocal tail
+            fragment = tail + chunk
+            self.retryable |= self.marker in fragment
+            tail = fragment[-len(self.marker):]
+            downstream(chunk)
+        return observe
+
+    def __getattr__(self, name):
+        return getattr(self.sink, name)
+
+
+def _cold_allocations(ssh, devices, ids):
+    """Match even the committed interval before the first container exists."""
+    selected = {}
+    missing = []
+    for i in ids:
+        device = devices.get(i)
+        if device is None:
+            continue
+        tag = device.get("resource_tag")
+        if not tag:
+            raise RemoteError("No committed resource tag before retry")
+        if device.get("instance_id") and device.get("container_id"):
+            selected[i] = (device["instance_id"], tag, device["container_id"])
+        elif (device.get("status") == "stopped" and not device.get("instance_id")
+              and not device.get("container_id")
+              and device.get("detail") == "No owned runtime container is present."):
+            missing.append(i)
+        else:
+            raise RemoteError("Android runtime ownership is unavailable before retry")
+    if missing:
+        from jobs import native_registry, owned_containers
+        registry = native_registry(ssh)
+        owners = owned_containers(ssh)
+        for i in missing:
+            name, tag = "phone-" + str(i), devices[i]["resource_tag"]
+            claims = [r for r in registry if r.get("instanceName") == name or r.get("resourceTag") == tag]
+            if len(claims) != 1 or any(c[4] == name or c[6] == tag for c in owners):
+                raise RemoteError("Android runtime claims changed before retry")
+            row = claims[0]
+            prefix = row.get("instanceId", "")
+            if (row.get("state") != "committed" or row.get("ok") is False
+                    or row.get("instanceName") != name or row.get("resourceTag") != tag
+                    or not re.fullmatch("[0-9a-f]{12}", tag)
+                    or not isinstance(prefix, str) or not re.fullmatch("[0-9a-f]{8}", prefix)):
+                raise RemoteError("Android registry entry changed before retry")
+            selected[i] = (prefix, tag, None)
+    return selected
+
+
+def _enroll(jobs, host, ssh, requested, existing, devices, log):
+    if getattr(jobs.on_inventory, "__self__", None) is not None:
+        from device_enrollment import enroll_created
+        enroll_created(jobs, host, ssh, requested, existing, devices, log, enabled=True)
+
+
+def _create(jobs, host, ssh, ids, existing, arguments, log):
+    import time
+    for attempt in range(3):
+        trace = _CreationLog(log)
+        try:
+            jobs._fleet(ssh, arguments, trace, launcher=LAUNCHER, timeout=14_400)
+            return
+        except RemoteError as error:
+            log.check()
+            if (not trace.retryable or attempt == 2 or set(ids) & existing
+                    or str(error) != "xenoid-fleet exited with status 1"):
+                raise
+            # Reuse the already committed instance. Never delete or reinitialize
+            # it to recover from cold image convergence.
+            found = {row["id"]: row for row in jobs._inventory(host, ssh, log)}
+            committed = _cold_allocations(ssh, found, ids)
+            if not committed:
+                raise
+            log.write("Cold Android image is pending. Rechecking committed instances.\n", force=True)
+            for _ in range(5 * (attempt + 1)):
+                log.check()
+                time.sleep(1)
+            again = {row["id"]: row for row in jobs._inventory(host, ssh, log)}
+            if _cold_allocations(ssh, again, ids) != committed:
+                raise RemoteError("Instance changed before Android image retry") from error
+
+
 def dispatch(jobs, host, ssh, action, ids, parameters, log):
     """Keep the original inventory owner checks and job cancellation machinery."""
-    if not official(ssh):
+    try:
+        recognized = official(ssh)
+    except RemoteError:
+        if action != "install" or host.get("devices") or host.get("installed"):
+            raise
+        if _install_state(ssh) != b"resume":
+            raise
+        recognized = False
+    if not recognized:
         if action != "install" or jobs._present(host, ssh, log):
             return False
         if host.get("devices"):
             raise RemoteError("Restore the existing launcher before installing on a populated host")
+        from first_boot import prepare
+        fresh = _install_state(ssh) == b"fresh"
+        payload = Path(__file__).with_name("official-host.tar.gz").read_bytes()
+        ssh = prepare(ssh, log, payload, fresh=fresh, pool=jobs.pool, host_id=host["id"])
         install(ssh, log)
         if not official(ssh):
             raise RemoteError("Host has no official runtime after installation")
@@ -238,11 +371,15 @@ def dispatch(jobs, host, ssh, action, ids, parameters, log):
     if action in ("create", "install"):
         if parameters.get("profile"):
             raise RemoteError("Select the default Android 15 profile on official hosts")
+        before = jobs._inventory(host, ssh, log)
+        existing = {d["id"] for d in before}
+        requested = ids
         if action == "install" or "count" in parameters:
             count = capacity(ssh, parameters.get("count", "auto"))
-            existing = {d["id"] for d in jobs._inventory(host, ssh, log)}
-            ids = sorted(set(range(1, count + 1)) - existing)
+            requested = list(range(1, count + 1))
+            ids = sorted(set(requested) - existing)
             if not ids:
+                _enroll(jobs, host, ssh, requested, existing, before, log)
                 log.write("No missing device IDs.\n", force=True)
                 return True
         if not ids:
@@ -263,6 +400,11 @@ def dispatch(jobs, host, ssh, action, ids, parameters, log):
         return True
     else:
         raise RemoteError("This legacy host policy is unavailable on the official runtime")
+    if action in ("install", "create"):
+        _create(jobs, host, ssh, ids, existing, arguments, log)
+        devices = jobs._inventory(host, ssh, log)
+        _enroll(jobs, host, ssh, requested, existing, devices, log)
+        return True
     jobs._fleet(ssh, arguments, log, launcher=LAUNCHER, timeout=14_400)
     if not parameters.get("dry_run") and action != "command":
         jobs._inventory(host, ssh, log)
@@ -313,14 +455,17 @@ with tempfile.TemporaryDirectory(prefix='fleet-official-') as root:
         if not all(x.isfile() for x in archive.getmembers()): raise SystemExit(3)
         archive.extractall(root,filter='data')
     os.umask(0o022)
-    raise SystemExit(subprocess.call(['bash','install.sh','--accept-android-licenses','--install-only'],cwd=root))
+    options = ['--build-seed', *sys.argv[2:]] if len(sys.argv) > 2 else []
+    raise SystemExit(subprocess.call(['bash','install.sh','--accept-android-licenses','--install-only', *options],cwd=root))
 """
     log.check()
     log.write("Building the pinned Android 15 runtime on the new ARM64 host.\n", force=True)
     stream = log.ring()
     try:
-        result = ssh.root(["python3", "-IB", "-c", script, hashlib.sha256(payload).hexdigest()],
-                          stdin=payload, log=stream, timeout=14400, capture=None)
+        import build_seed
+        with build_seed.stage(ssh, log) as seed:
+            result = ssh.root(["python3", "-IB", "-c", script, hashlib.sha256(payload).hexdigest(), *seed],
+                              stdin=payload, log=stream, timeout=14400, capture=None)
     finally:
         stream(b"")
     log.check()
