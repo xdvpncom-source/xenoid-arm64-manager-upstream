@@ -222,7 +222,9 @@ class PanelCompatibility(unittest.TestCase):
         in_place = compat.IN_PLACE_START_DEPENDENCIES
         self.assertEqual(in_place, {**previous, 'official_start_readiness.py':
                                    current['official_start_readiness.py']})
-        releases = (current, in_place, compat.FIRST_RECOVERY_DEPENDENCIES, third, second, previous)
+        releases = (current, in_place, compat.DEPLOY_RETRY_DEPENDENCIES,
+                    compat.IN_PLACE_DEPLOY_RETRY_DEPENDENCIES,
+                    compat.FIRST_RECOVERY_DEPENDENCIES, third, second, previous)
         for pins in releases:
             self.assertEqual(run(pins)['dependencies'], {'qa_ui_reader.py': self.original_reader, **pins})
             for name in pins:

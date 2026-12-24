@@ -59,13 +59,21 @@ V103_START_DEPENDENCIES = {
 }
 OFFICIAL_START_DEPENDENCIES = {
     **V103_START_DEPENDENCIES,
-    "official_start_readiness.py": "638cf1e27eef2e8d9754a666c8a4fb8d2f2dd8db640c73d75ed4288d0f463005",
+    "official_start_readiness.py": "237dbf797999a629e98342ed1f2b424d3cb7eb72b1d20a97949a8be19baf77cf",
 }
 # Existing controllers may update the reboot adapter independently of the
 # host archive. Pin the complete preceding bridge, including its panel code.
 IN_PLACE_START_DEPENDENCIES = {
     **PREVIOUS_START_DEPENDENCIES,
     "official_start_readiness.py": OFFICIAL_START_DEPENDENCIES["official_start_readiness.py"],
+}
+DEPLOY_RETRY_DEPENDENCIES = {
+    **V103_START_DEPENDENCIES,
+    "official_start_readiness.py": "638cf1e27eef2e8d9754a666c8a4fb8d2f2dd8db640c73d75ed4288d0f463005",
+}
+IN_PLACE_DEPLOY_RETRY_DEPENDENCIES = {
+    **PREVIOUS_START_DEPENDENCIES,
+    "official_start_readiness.py": DEPLOY_RETRY_DEPENDENCIES["official_start_readiness.py"],
 }
 FIRST_RECOVERY_DEPENDENCIES = {
     **PREVIOUS_START_DEPENDENCIES,
@@ -114,7 +122,8 @@ def validate_panel(panel, *, owner=0):
     actual = {"qa_ui_reader.py": reader}
     variants = [TRUSTED_PANEL_APIS[controller]]
     if controller == OFFICIAL_START_API:
-        variants.extend([IN_PLACE_START_DEPENDENCIES, FIRST_RECOVERY_DEPENDENCIES,
+        variants.extend([IN_PLACE_START_DEPENDENCIES, DEPLOY_RETRY_DEPENDENCIES,
+                         IN_PLACE_DEPLOY_RETRY_DEPENDENCIES, FIRST_RECOVERY_DEPENDENCIES,
                          V103_START_DEPENDENCIES, V102_START_DEPENDENCIES, PREVIOUS_START_DEPENDENCIES])
     # Read each file once. As soon as one pin differs, exclude that entire
     # release. Only the new release requires the two additional helpers.

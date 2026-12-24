@@ -428,7 +428,8 @@ class TransportTests(unittest.TestCase):
     PROBE = call.adb(['shell', 'getprop', 'sys.boot_completed'], timeout=5)
 
     def setUp(self):
-        m = self.manager = Mock(spec_set=['adb', 'adb_disconnect', 'adb_connect', 'forward_daemon_port'])
+        m = self.manager = Mock(spec_set=['adb', 'adb_target', 'adb_disconnect', 'adb_connect', 'forward_daemon_port'])
+        m.adb_target = '127.0.0.1:4142'
         m.adb.return_value = SHELL_OFFLINE
         m.adb_disconnect.return_value = dict(ok=True)
         m.adb_connect.return_value = dict(ok=True)
@@ -473,10 +474,49 @@ class TransportTests(unittest.TestCase):
         self.manager.adb_connect.assert_not_called()
         self.manager.forward_daemon_port.assert_not_called()
 
+    def test_disconnect_race_requires_exact_target_and_independent_absence(self):
+        self.manager.adb_disconnect.return_value = dict(
+            ok=False, returncode=1, stderr="error: no such device '127.0.0.1:4142'\n")
+        empty = dict(ok=True, stdout='List of devices attached\n\n')
+        self.manager.adb.side_effect = [SHELL_OFFLINE, empty, SHELL_READY]
+        self.ensure(self.guest)
+        self.manager.adb.assert_any_call(['devices'], timeout=5)
+        self.manager.adb_connect.assert_called_once_with()
+        self.manager.forward_daemon_port.assert_called_once_with(timeout=15)
+
+    def test_missing_target_message_is_insufficient_on_its_own(self):
+        for target, ok, listing in [
+                ('127.0.0.1:4143', True, 'List of devices attached\n'),
+                ('127.0.0.1:4142', False, 'List of devices attached\n'),
+                ('127.0.0.1:4142', True, ''),
+                ('127.0.0.1:4142', True, 'List of devices attached\n127.0.0.1:4142\toffline\n')]:
+            with self.subTest(target=target, listing=listing):
+                self.manager.adb_disconnect.return_value = dict(
+                    ok=False, returncode=1, stderr=f"error: no such device '{target}'")
+                self.manager.adb.side_effect = [SHELL_OFFLINE, dict(ok=ok, stdout=listing)]
+                with self.assertRaisesRegex(RuntimeError, 'transport_unavailable'):
+                    self.ensure(self.guest)
+                self.manager.adb_connect.assert_not_called()
+                self.manager.forward_daemon_port.assert_not_called()
+
+    def test_connect_success_without_shell_gets_a_guarded_second_connect(self):
+        self.manager.adb.side_effect = [SHELL_OFFLINE] * 5 + [SHELL_READY]
+        self.ensure(self.guest)
+        self.assertEqual(self.manager.adb_connect.call_count, 2)
+        self.manager.adb_disconnect.assert_called_once_with()
+        self.manager.forward_daemon_port.assert_called_once_with(timeout=15)
+
+    def test_expired_ownership_prevents_the_next_connect(self):
+        self.guest.guard.side_effect = [None, None, RuntimeError('worker_busy')]
+        with self.assertRaisesRegex(RuntimeError, 'worker_busy'):
+            self.ensure(self.guest)
+        self.manager.adb_connect.assert_called_once_with()
+        self.manager.forward_daemon_port.assert_not_called()
+
     def test_shell_timeout_after_reconnect_skips_forward(self):
         with self.assertRaisesRegex(RuntimeError, 'transport_unavailable'):
             self.ensure(self.guest)
-        self.manager.adb_connect.assert_called_once_with()
+        self.assertEqual(self.manager.adb_connect.call_count, 3)
         self.assertEqual(self.manager.adb.call_count, 13)
         self.manager.forward_daemon_port.assert_not_called()
 

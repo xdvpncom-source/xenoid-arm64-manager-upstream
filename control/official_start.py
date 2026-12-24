@@ -278,12 +278,26 @@ def _ensure_transport(guest, *, guard=None, renew=False, started_at=None):
     connected = ready()
     if not connected:
         _check(guest.android('getprop', 'sys.boot_completed') == '1', 'boot_not_ready')
-        guard()
-        _check(m.adb_disconnect().get('ok') is True, 'transport_unavailable')
+        check_runtime()
+        result = m.adb_disconnect()
+        if result.get('ok') is not True:
+            # A transport can vanish between the failed shell and disconnect.
+            # Accept only adb's missing-target response for this exact lease
+            # and an independent, successful, instance-filtered empty list.
+            target = getattr(m, 'adb_target', '')
+            error = (result.get('stderr') or '').strip()
+            _check(target and result.get('returncode') == 1 and
+                   error in (f"error: no such device '{target}'",
+                             f"error: device '{target}' not found"), 'transport_unavailable')
+            check_runtime()
+            listed = m.adb(['devices'], timeout=5)
+            _check(listed.get('ok') is True and (listed.get('stdout') or '').strip()
+                   == 'List of devices attached', 'transport_unavailable')
+            check_runtime()
         for delay in (0, 2, 4):
             if delay:
                 time.sleep(delay)
-                guard()
+                check_runtime()
             if m.adb_connect().get('ok') is True:
                 break
         else:
@@ -296,9 +310,13 @@ def _ensure_transport(guest, *, guard=None, renew=False, started_at=None):
         else:
             raise RuntimeError('transport_unavailable')
     elif not connected:
-        # A successful connect need not mean adbd can execute a command yet.
-        for _ in range(12):
+        # ADB can return zero when the TCP connection was actually refused.
+        # Keep the twelve probes, but do not spend them all on a dead link.
+        for probe in range(12):
             time.sleep(1)
+            if probe in (4, 8):
+                check_runtime()
+                m.adb_connect()
             if ready():
                 break
         else:

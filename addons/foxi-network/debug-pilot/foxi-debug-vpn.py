@@ -442,6 +442,58 @@ class DebugVpnCheck:
 
 
 LAUNCHER = "com.android.launcher3/com.android.launcher3.uioverrides.QuickstepLauncher"
+NOTICE_PACKAGE = "com.android.permissioncontroller"
+NOTICE_ACTIVITY = NOTICE_PACKAGE + "/.permission.ui.GrantPermissionsActivity"
+NOTICE_WINDOW = NOTICE_PACKAGE + "/" + NOTICE_PACKAGE + ".permission.ui.GrantPermissionsActivity"
+
+
+
+def detached_notice(focus, inputs, activities, uid):
+    """Match the orphaned permission window, activity and same-task Foxi caller."""
+    def fields(key):
+        return re.findall(r"(?m)^[ \t]*" + key + r"=(.+)$", focus)
+
+    windows, apps = fields("mCurrentFocus"), fields("mFocusedApp")
+    if len(windows) != 1 or len(apps) != 1:
+        return None
+    win = re.fullmatch(r"Window\{([a-f0-9]+) u0 " + re.escape(NOTICE_WINDOW) + r"\}", windows[0])
+    app = re.fullmatch(r"ActivityRecord\{[a-f0-9]+ u0 " + re.escape(NOTICE_ACTIVITY)
+                       + r" t(\d+)\}", apps[0])
+    if not win or not app:
+        return None
+    # The focused app exists but InputDispatcher cannot find a window to
+    # receive input. Never send Back or a tap to this phantom dialog.
+    sections = inputs.split("FocusedApplications:")
+    if len(sections) != 2 or not re.match(
+            r"\s*displayId=0, name='" + re.escape(apps[0]) + r"', dispatchingTimeout=\d+ms"
+            r"\s+FocusedWindows: <none>\s+FocusRequests:\s+displayId=0, name='"
+            + win[1] + " " + re.escape(NOTICE_WINDOW) + r"' result='NO_WINDOW'"
+            r"\s+Pointer Capture Requested: false\b", sections[1]):
+        return None
+    displays = re.split(r"(?m)^Display #\d+ \(activities from top to bottom\):", activities)
+    if len(displays) != 2 or "Display #0 (activities from top to bottom):" not in activities:
+        return None
+    body = displays[1]
+    if re.findall(r"(?m)^[ \t]*topResumedActivity=(.+)$", body) != apps:
+        return None
+    entries = re.split(r"(?m)^[ \t]*\* Hist +#\d+: +", body)[1:]
+    if len(entries) < 2 or not entries[0] or not entries[1] or entries[0].splitlines()[0] != apps[0]:
+        return None
+    caller = entries[1].splitlines()[0]
+    if not re.fullmatch(r"ActivityRecord\{[a-f0-9]+ u0 " + re.escape(MAIN) + " t" + app[1] + r"\}", caller):
+        return None
+    values = [s.strip() for s in entries[0].splitlines()]
+    owners = [s for s in values if s.startswith("launchedFromUid=")]
+    returns = [s for s in values if s.startswith("resultTo=")]
+    if (len(owners) != 1 or not owners[0].startswith(f"launchedFromUid={uid} launchedFromPackage={DEBUG_PACKAGE} ")
+            or not owners[0].endswith(" userId=0")
+            or returns != [f"resultTo={caller} resultWho=@android:requestPermissions: resultCode=240"]
+            or not any(s.startswith("Intent { act=android.content.pm.action.REQUEST_PERMISSIONS ")
+                       and "pkg=" + NOTICE_PACKAGE + " " in s for s in values)):
+        return None
+    return win[1], apps[0], caller
+
+
 CHECK_ABSENT = 'pidof com.foxivpn.company 2>&1 || { [ "$?" = 1 ] && echo ABSENT; }'
 
 
@@ -763,6 +815,8 @@ class Cycle:
         self.last_screen = None
         self.sent = False
         self.notify_handled = False
+        self.notice_missing = None
+        self.notice_refreshed = False
         self.privacy_sent = False
         self.reopened = False
         self.dismissed_sheets = set()
@@ -1538,6 +1592,56 @@ class Cycle:
         self.screen_hint("Home readiness controls=%d clickable=%d web=%d verified=%r" % (
              len(same), sum(bool(c.get("clickable")) for c in same), embedded, self.vpn_return_focus(w)==(0,0)))
 
+    def refresh_detached_notice(self, w, deadline):
+        """Refocus the task once, only before Connect with no active VPN."""
+        if (self.notice_refreshed or not self.vpn_setup or self.notify_handled or self.sent
+                or self.connect_count or self.vpn_pending or self.vpn_consent_focus
+                or time.monotonic() + 70 >= deadline
+                or w.get("package") != NOTICE_PACKAGE or w.get("component") != NOTICE_WINDOW):
+            return
+        shell = self.check._shell
+
+        def snapshot():
+            activities = shell("dumpsys", "activity", "-a", "activities")
+            inputs = shell("dumpsys", "input")
+            focus = self.read_focus("notice")
+            if license_in_focus(focus):
+                raise PlayLicenseRequired()
+            return detached_notice(focus, inputs, activities, self.check.identity[1])
+
+        current = snapshot()
+        if not current:
+            self.notice_missing = None
+            return
+        if not self.notice_missing or self.notice_missing[0] != current:
+            self.notice_missing = current, time.monotonic()
+            return
+        if time.monotonic() - self.notice_missing[1] < 20:
+            return
+        if DebugVpnCheck(self).identity != self.check.identity:
+            raise DebugBuildRequired("Application identity changed")
+        home = shell("cmd", "package", "resolve-activity", "--brief", "--user", "0",
+                     "-a", "android.intent.action.MAIN", "-c", "android.intent.category.HOME")
+        if not home or self.canonical_component(home.splitlines()[-1]) != LAUNCHER:
+            return
+        started = time.monotonic()
+        if (not no_vpn(shell("dumpsys", "connectivity")) or snapshot() != current
+                or time.monotonic() - started > 5 or time.monotonic() + 60 >= deadline):
+            return
+        self.notice_refreshed = True
+        self.retry_observation = self.check.previous = self.pending_return = None
+        self.log("Detached notification window verified before Connect, requesting Home")
+        shell("am", "start", "--user", "0", "-a", "android.intent.action.MAIN",
+              "-c", "android.intent.category.HOME", "-n", LAUNCHER)
+        time.sleep(2)
+        token = self.launcher_token(self.observe())
+        if (token and self.check._identity() == self.check.identity
+                and no_vpn(shell("dumpsys", "connectivity"))
+                and self.has_focus(token, LAUNCHER) and time.monotonic() + 45 < deadline):
+            self.device.app_open()
+            self.last_action = time.monotonic()
+            self.log("Foxi debug task foregrounded after detached notification window")
+
     def optional_notice(self, w):
         if not w or not is_notification(w) or self.vpn_return_focus(w) != (0,0):
             return None
@@ -1717,6 +1821,8 @@ class Cycle:
         if not w:
             return
         owner = w.get("package")
+        if owner != NOTICE_PACKAGE or w.get("component") != NOTICE_WINDOW or is_notification(w):
+            self.notice_missing = None
         if (self.pending_return is not None and self.vpn_return_focus(w) == (0,0)
                 and w.get("component")==MAIN and owner==self.package):
             self.log(f"Overlay return observed at {time.monotonic()-self.pending_return:.2f}s after Close")
@@ -1743,6 +1849,9 @@ class Cycle:
             return
         else:
             self.screen("other window")
+            if owner == NOTICE_PACKAGE:
+                self.refresh_detached_notice(w, deadline)
+                return
             self.recover_service_exit(w, deadline)
             return
         self.maybe_connect(w, deadline, prior)
