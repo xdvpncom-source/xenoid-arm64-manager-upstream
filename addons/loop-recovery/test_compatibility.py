@@ -204,6 +204,9 @@ class PanelCompatibility(unittest.TestCase):
         current = compat.OFFICIAL_START_DEPENDENCIES
         previous = compat.PREVIOUS_START_DEPENDENCIES
         second = compat.V102_START_DEPENDENCIES
+        third = compat.V103_START_DEPENDENCIES
+        self.assertEqual({name for name in current if current[name] != third[name]},
+                         {"official_start_readiness.py"})
         self.assertEqual(set(current) - set(previous), {"upstream_input.py", "apk_uninstall.py"})
         self.assertEqual(set(previous), set(second))
 
@@ -216,16 +219,21 @@ class PanelCompatibility(unittest.TestCase):
                     patch.object(compat.hashlib, "sha256", side_effect=mocks):
                 return self.validate()
 
-        for pins in (current, second, previous):
+        in_place = compat.IN_PLACE_START_DEPENDENCIES
+        self.assertEqual(in_place, {**previous, 'official_start_readiness.py':
+                                   current['official_start_readiness.py']})
+        releases = (current, in_place, third, second, previous)
+        for pins in releases:
             self.assertEqual(run(pins)['dependencies'], {'qa_ui_reader.py': self.original_reader, **pins})
             for name in pins:
                 with self.subTest(name=name), self.assertRaisesRegex(RuntimeError, 'dependency_changed'):
                     run({**pins, name: "0" * 64})
-        for old in (second, previous):
+        for old in (in_place, third, second, previous):
             for name in old:
-                if current[name] != old[name]:
+                mixed = {**current, name: old[name]}
+                if mixed not in releases:
                     with self.subTest(name=name), self.assertRaisesRegex(RuntimeError, 'dependency_changed'):
-                        run({**current, name: old[name]})
+                        run(mixed)
         with self.assertRaisesRegex(RuntimeError, 'dependency_changed'):
             run({**previous, 'official-host.tar.gz': second['official-host.tar.gz']})
 

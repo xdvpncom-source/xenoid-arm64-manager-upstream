@@ -303,13 +303,19 @@ class FocusReadFailed(Exception):
     """Stop without passing device output into the panel."""
 
 
+class IdentityReadFailed(Exception):
+    """A read-only check before input could not establish the assigned app."""
+
+
 def focus_failure_reason(error):
     # The host broker serializes these exceptions as a RuntimeError string.
     # No raw runtime errors, device IDs or window contents enter QA events.
     if isinstance(error, TimeoutError):
         return "request_timeout"
     message = str(error)
-    if message == "The assigned Android runtime changed during this iteration":
+    if message in ("The assigned Android runtime changed during this iteration",
+                   "The registered instance changed while waiting for ownership",
+                   "The assigned runtime changed during input readiness"):
         return "runtime_changed"
     if message in ("Device script is stopping", "The registered Android container is stopped"):
         return "stopped"
@@ -765,6 +771,50 @@ class Cycle:
             self.log("Foreground: " + kind)
             self.last_screen = kind
 
+    def wait_for_read_retry(self, reason, label, deadline, reserve):
+        # Share the existing per-round limit across WM and package reads.
+        transient = reason in TRANSIENT_FOCUS_ERRORS.values() or reason in ("request_timeout", "adb_timeout")
+        delay = 1 + self.focus_retries
+        if (not transient or self.focus_retries >= MAX_FOCUS_RETRIES
+                or time.monotonic() + delay + reserve >= deadline):
+            return False
+        self.focus_retries += 1
+        self.retry_observation = self.check.previous = None
+        self.check.next_read = float("-inf")
+        self.log(f"{label} observation retry {self.focus_retries} of {MAX_FOCUS_RETRIES}")
+        time.sleep(delay)
+        return True
+
+    def verify_action_identity(self, stage, deadline):
+        """Repeat only the read-only user, package path and UID checks."""
+        retried = False
+        while True:
+            started = time.monotonic()
+            if started >= deadline:
+                expire_attempt(None, None)
+            try:
+                identity = self.check._identity()
+            except DebugBuildRequired:
+                raise
+            except (RuntimeError, TimeoutError) as exc:
+                reason = focus_failure_reason(exc)
+                self.log(f"Identity read failed stage={stage} reason={reason} seconds={time.monotonic()-started:.3f}")
+                # Each of the three independent ADB reads can take up to 10 s.
+                if not self.wait_for_read_retry(reason, "Identity", deadline, 30):
+                    raise IdentityReadFailed() from None
+                retried = True
+                continue
+            if identity != self.check.identity:
+                raise DebugBuildRequired("Application identity changed")
+            if time.monotonic() >= deadline:
+                expire_attempt(None, None)
+            if retried:
+                # Even a successful retry cannot authorize the old control.
+                # Start with a new foreground, including any intervening dialog.
+                self.log(f"Identity read recovered stage={stage}, discarding earlier window")
+                raise ResumeObservation()
+            return
+
     def read_focus(self, stage):
         """Retry only this read-only WM query, never the action it was guarding."""
         # Keep the short normal poll. Give the next independent poll more time
@@ -777,18 +827,9 @@ class Cycle:
             reason = focus_failure_reason(exc)
             elapsed = time.monotonic() - started
             self.log(f"Focus read failed stage={stage} reason={reason} seconds={elapsed:.3f} limit={limit}")
-            transient = reason in TRANSIENT_FOCUS_ERRORS.values() or reason in ("request_timeout", "adb_timeout")
-            if not transient or self.focus_retries >= MAX_FOCUS_RETRIES:
+            if not self.wait_for_read_retry(reason, "Focus", self.deadline, 10):
                 raise FocusReadFailed() from None
-            delay = 1 + self.focus_retries
-            if time.monotonic() + delay + 10 >= self.deadline:
-                raise FocusReadFailed() from None
-            self.focus_retries += 1
             self.focus_retry_pending = True
-            self.retry_observation = self.check.previous = None
-            self.check.next_read = float("-inf")
-            self.log(f"Focus observation retry {self.focus_retries} of {MAX_FOCUS_RETRIES}")
-            time.sleep(delay)
             # Unwind all nested window, consent and VPN checks. Only the next
             # top-level poll may decide whether any new action is appropriate.
             raise ResumeObservation() from None
@@ -809,7 +850,11 @@ class Cycle:
     def observe(self):
         try:
             w = self.device.inspect_window(windows=True, priority=0)
-        except RuntimeError:
+        except RuntimeError as exc:
+            reason = focus_failure_reason(exc)
+            if reason in ("runtime_changed", "stopped"):
+                self.log(f"Focus read failed stage=window reason={reason}")
+                raise FocusReadFailed() from None
             self.screen("reader waiting")
             return None
         if not isinstance(w, dict):
@@ -1143,6 +1188,18 @@ class Cycle:
                if v.strip().startswith("mCurrentFocus=")]
         return now == ["Window{" + key + " u0 " + component + "}"]
 
+    def send_overlay_input(self, point=None):
+        # If the broker lost the reply, delivery is unknown. Never retry input.
+        try:
+            if point is None:
+                self.device.back()
+            else:
+                self.device.tap(*point)
+        except (RuntimeError, TimeoutError) as exc:
+            kind = "back" if point is None else "tap"
+            self.log(f"Overlay input unconfirmed method={kind} reason={focus_failure_reason(exc)}")
+            raise
+
     def dismiss_overlay(self, w, deadline):
         self.screen("Foxi overlay")
         marker = self.close_marker(w)
@@ -1172,8 +1229,10 @@ class Cycle:
             return
         self.log(("Skip" if marker[3]==("skip",) else "Close")+" observed on the foreground overlay")
         # Never act on the earlier snapshot. Re-read the same visible window.
-        if self.check._identity() != self.check.identity:
-            raise DebugBuildRequired("Application identity changed")
+        self.verify_action_identity("overlay", deadline)
+        if time.monotonic() - first > 9.65:
+            self.log("Close observation expired without input")
+            return
         button = self.native_close(w, marker) if isinstance(self.device, PilotDevice) else None
         # Use the first part of the wait for the UI reader, which often
         # needs several seconds. Keep the 5 s lower bound on dispatch.
@@ -1218,9 +1277,7 @@ class Cycle:
         method = "Android Back"
         if current:
             method = "Native Close"
-            self.device.tap(*current[1])
-        else:
-            self.device.back()
+        self.send_overlay_input(current[1] if current else None)
         self.last_action = time.monotonic()
         self.pending_return = first
         self.log(f"{method} requested at {elapsed:.2f}s, acknowledged at {self.last_action-first:.2f}s after Close")
@@ -1251,7 +1308,7 @@ class Cycle:
         if elapsed > 9.65 or time.monotonic() >= deadline:
             return
         self.back_sent[marker[0]].append((key,))
-        self.device.back()
+        self.send_overlay_input()
         self.last_action = time.monotonic()
         self.log(f"Android Back requested at {elapsed:.2f}s, acknowledged at {self.last_action-first:.2f}s after Close")
 
@@ -1328,8 +1385,7 @@ class Cycle:
         target = self.privacy_target(w)
         if not target or self.privacy_sent or time.monotonic() + 3 >= deadline:
             return True
-        if self.check._identity() != self.check.identity:
-            raise DebugBuildRequired("Application identity changed")
+        self.verify_action_identity("privacy", deadline)
         started = time.monotonic()
         fresh = self.privacy_target(self.observe())
         if (fresh and target[0] == fresh[0] and self.has_focus(fresh[0][0], MAIN)
@@ -1477,8 +1533,7 @@ class Cycle:
                 return
             if self.connect_count >= MAX_CONNECTS or deadline - now < RETRY_RESERVE:
                 raise RuntimeError("Foxi confirmed disconnection after connection attempts")
-        if self.check._identity() != self.check.identity:
-            raise DebugBuildRequired("Application identity changed")
+        self.verify_action_identity("connect", deadline)
         pid = self.check._shell("pidof", self.package)
         if not re.fullmatch("[1-9][0-9]{0,8}", pid):
             return
@@ -1685,6 +1740,9 @@ def main():
         Cycle(device).run(deadline)
     except FocusReadFailed:
         device.log("QA attempt failed: active window read could not be verified")
+        raise SystemExit(75) from None
+    except IdentityReadFailed:
+        device.log("QA attempt failed: assigned application identity read unavailable")
         raise SystemExit(75) from None
     except PlayLicenseRequired:
         device.log("QA blocked: Google Play license check requires attention")

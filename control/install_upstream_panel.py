@@ -152,7 +152,9 @@ def official_readiness() -> bytes:
     adapter = read(ROOT/'control/official_start.py').decode()
     device = once(device, 'class Android:', adapter.rstrip() + '\n\n\nclass Android:')
     compile(device, 'official_start_device.py', 'exec')
-    controller = once(controller, 'timeout=360,', 'timeout=900 if request["action"] == "reboot" else 360,')
+    # Allow a slow boot plus bounded recovery on the same guest. Leave room
+    # within the controller's 30-minute admission window for final checks.
+    controller = once(controller, 'timeout=360,', 'timeout=1440 if request["action"] == "reboot" else 360,')
     return render(controller, device)
 
 

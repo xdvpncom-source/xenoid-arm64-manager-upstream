@@ -44,8 +44,9 @@ class ReadinessPackageTests(unittest.TestCase):
         source['Android'].reboot(guest)
         source['reboot_owned'].assert_called_once_with(guest)
         self.assertEqual(raw.split(b'\nDEVICE_SOURCE = ')[0].replace(
-            b'timeout=900 if request["action"] == "reboot" else 360,', b'timeout=360,'), CONTROLLER)
-        for action, timeout in [('reboot', 900), ('open', 360), ('poll', 360)]:
+            b'timeout=1440 if request["action"] == "reboot" else 360,', b'timeout=360,'), CONTROLLER)
+        self.assertLess(1440, controller['WAIT_SECONDS'])
+        for action, timeout in [('reboot', 1440), ('open', 360), ('poll', 360)]:
             request = dict(action=action, device_id=1, run_id='123', binding={})
             ssh = Mock()
             ssh.root.return_value = SimpleNamespace(code=0, stdout=json.dumps(dict(request, ok=True)))

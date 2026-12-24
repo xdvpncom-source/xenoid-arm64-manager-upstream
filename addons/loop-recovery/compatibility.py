@@ -48,7 +48,7 @@ V102_START_DEPENDENCIES = {
     "build_seed.py": "6a112a27deb2edecfad4723502e95a78c47f73a5f09ed02b371c2bf2e5790f76",
     "official_start_readiness.py": "27e3fb70f7afc891119efa9b5217aa19f7b80f0739f25e5aac54f739445b9bbc",
 }
-OFFICIAL_START_DEPENDENCIES = {
+V103_START_DEPENDENCIES = {
     **V102_START_DEPENDENCIES,
     "jobs.py": "ebdec4db5ef21962b8070ac82564300257f0ca2575230a4d3c74e53216fdde25",
     "upstream_panel.py": "234e9d7d113092576e99fe82c5af5fe367b6f8aafbef8e2cdea0e66372554953",
@@ -56,6 +56,16 @@ OFFICIAL_START_DEPENDENCIES = {
     "official-host.tar.gz": "cde159ce8294b7c38ad73806a178ebf59234a7da4c1faa1a611ace18448c4af5",
     "upstream_input.py": "f43b756583423a9750b89b202b9e3dec31001512a012f7b3d750b21db16f88e1",
     "apk_uninstall.py": "2ab704152707c4087956b0b30c96b1169ab59389ef135e71ce6131a858ba52c4",
+}
+OFFICIAL_START_DEPENDENCIES = {
+    **V103_START_DEPENDENCIES,
+    "official_start_readiness.py": "c0f8669787989082d8020d1af31949bf6311f42d32f79ef2b64797a5995779ce",
+}
+# Existing controllers may update the reboot adapter independently of the
+# host archive. Pin the complete preceding bridge, including its panel code.
+IN_PLACE_START_DEPENDENCIES = {
+    **PREVIOUS_START_DEPENDENCIES,
+    "official_start_readiness.py": OFFICIAL_START_DEPENDENCIES["official_start_readiness.py"],
 }
 TRUSTED_PANEL_APIS = {
     OFFICIAL_START_API: OFFICIAL_START_DEPENDENCIES,
@@ -100,7 +110,8 @@ def validate_panel(panel, *, owner=0):
     actual = {"qa_ui_reader.py": reader}
     variants = [TRUSTED_PANEL_APIS[controller]]
     if controller == OFFICIAL_START_API:
-        variants.extend([V102_START_DEPENDENCIES, PREVIOUS_START_DEPENDENCIES])
+        variants.extend([IN_PLACE_START_DEPENDENCIES, V103_START_DEPENDENCIES, V102_START_DEPENDENCIES,
+                         PREVIOUS_START_DEPENDENCIES])
     # Read each file once. As soon as one pin differs, exclude that entire
     # release. Only the new release requires the two additional helpers.
     for name in TRUSTED_PANEL_APIS[controller]:

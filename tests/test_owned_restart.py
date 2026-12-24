@@ -5,7 +5,7 @@ import runpy
 import sys
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, call, patch
+from unittest.mock import ANY, Mock, call, patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,7 +25,8 @@ class OwnedRestartTests(unittest.TestCase):
     def setUp(self):
         # Limit the native API to in-place operations. No up, recreate or delete.
         m = self.manager = Mock(spec_set=[
-            'adb', 'adb_disconnect', 'adb_connect',
+            'adb', 'adb_disconnect', 'adb_connect', '_container_effective_image_identity',
+            '_ensure_initial_boot_ui_defaults',
             'context', 'adb_wait', 'forward_daemon_port', '_owned_container_record', '_container_matches_lease',
             '_inspect_docker_object', '_userspace_runtime_epoch', 'quiesce_owned_container',
             'start_owned_container', 'status', 'daemon_client',
@@ -39,6 +40,9 @@ class OwnedRestartTests(unittest.TestCase):
         self.after = dict(Id=CID, Image=IMAGE, State=dict(Running=True, Pid=202, StartedAt='new'))
         m._owned_container_record.side_effect = lambda timeout: (self.current, None)
         m._container_matches_lease.return_value = True
+        m._container_effective_image_identity.return_value = dict(ok=True, match='exact',
+                                                                   containerImageSha256=IMAGE)
+        m._ensure_initial_boot_ui_defaults.return_value = dict(ok=True)
         labels = {'dev.xenoid.runtime_schema': '1', 'dev.xenoid.runtime_input_sha256': INPUT,
                   'dev.xenoid.runtime_boot_input_sha256': BOOT_INPUT}
         m._inspect_docker_object.return_value = (dict(Id=IMAGE, Config=dict(Labels=labels)), None)
@@ -52,6 +56,8 @@ class OwnedRestartTests(unittest.TestCase):
 
         m.start_owned_container.side_effect = start
         m.adb.return_value = SHELL_READY
+        m.adb_wait.return_value = dict(ok=True)
+        m.forward_daemon_port.return_value = dict(ok=True)
         m.status.return_value = dict(ok=True, running=True, containerContractMatches=True,
                                      recommendedAction='no-op', driftReasons=[], pendingJournalPhase=None)
         m.daemon_client.return_value.health.return_value = dict(ok=True)
@@ -59,7 +65,7 @@ class OwnedRestartTests(unittest.TestCase):
                          protectionAction='reuse', bootSeedAction='none', recreateReasons=[])
         self.preview = dict(ok=True, resumed=False, plan=self.plan)
         self.result = dict(ok=True)
-        self.executor = Mock(spec_set=['run', 'journal'])
+        self.executor = Mock(spec_set=['run', 'journal', 'manager'])
         self.executor.journal.exists.return_value = False
         self.executor.run.side_effect = [self.preview, self.result]
 
@@ -268,7 +274,7 @@ class OwnedRestartTests(unittest.TestCase):
         self.manager.adb_connect.return_value = dict(ok=False)
         with self.assertRaisesRegex(RuntimeError, 'transport_unavailable'):
             reboot_owned(self.guest)
-        self.manager.adb_connect.assert_called_once_with()
+        self.assertEqual(self.manager.adb_connect.call_count, 3)
         self.executor.run.assert_not_called()
         self.tun.assert_not_called()
 
@@ -288,7 +294,7 @@ class OwnedRestartTests(unittest.TestCase):
         reboot_owned(self.guest)
         self.manager.quiesce_owned_container.assert_called_once()
         self.manager.start_owned_container.assert_called_once()
-        self.manager.forward_daemon_port.assert_called_once()
+        self.assertEqual(self.manager.forward_daemon_port.call_count, 2)
         self.assertEqual(self.executor.run.call_count, 3)
 
     def test_stale_adb_after_quarantine_reconnects_target_before_resume(self):
@@ -299,7 +305,7 @@ class OwnedRestartTests(unittest.TestCase):
         reboot_owned(self.guest)
         self.manager.adb_disconnect.assert_called_once_with()
         self.manager.adb_connect.assert_called_once_with()
-        self.manager.forward_daemon_port.assert_called_once()
+        self.assertEqual(self.manager.forward_daemon_port.call_count, 2)
         self.assertEqual(self.executor.run.call_count, 3)
 
     def test_replaced_journal_during_stale_shell_probe_blocks_reconnect(self):
@@ -310,7 +316,7 @@ class OwnedRestartTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'unconfirmed_recovery'):
             reboot_owned(self.guest)
         self.manager.adb_disconnect.assert_not_called()
-        self.manager.forward_daemon_port.assert_not_called()
+        self.manager.forward_daemon_port.assert_called_once_with(timeout=15)  # preflight only
 
     def test_wrong_journal_prevents_transport_repair(self):
         self.configure_interrupted_boot()
@@ -325,7 +331,7 @@ class OwnedRestartTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'control_unavailable'):
             reboot_owned(self.guest)
         self.manager.adb_disconnect.assert_not_called()
-        self.manager.forward_daemon_port.assert_not_called()
+        self.manager.forward_daemon_port.assert_called_once_with(timeout=15)  # preflight only
         self.assertEqual(self.executor.run.call_count, 2)
 
     def test_protection_maintenance_cannot_quiesce_the_guest_again(self):
@@ -411,7 +417,7 @@ class OwnedRestartTests(unittest.TestCase):
         self.tun.assert_called_once_with('42', dict(
             instance=dict(instanceName='phone-42', resourceTag=m.context.resource_tag),
             runtimeIdentity=dict(containerId=CID, instanceId=m.context.instance_id, imageId=IMAGE)))
-        self.helpers['_executor'].assert_called_once_with(m)
+        self.helpers['_executor'].assert_called_once_with(m, ANY)
         self.assertEqual(self.executor.run.call_args_list, [
             call(dry_run=True, skip_build=True), call(plan=self.plan, skip_build=True)])
         m.status.assert_called_once_with()
@@ -433,10 +439,10 @@ class TransportTests(unittest.TestCase):
         sleep.start()
         self.addCleanup(sleep.stop)
 
-    def test_healthy_shell_leaves_transport_alone(self):
+    def test_healthy_shell_still_verifies_its_own_daemon_forward(self):
         self.manager.adb.return_value = SHELL_READY
         self.ensure(self.guest)
-        self.assertEqual(self.manager.method_calls, [self.PROBE])
+        self.assertEqual(self.manager.method_calls, [self.PROBE, call.forward_daemon_port(timeout=15)])
 
     def test_reconnect_once_then_wait_for_shell_before_forwarding(self):
         self.manager.adb.side_effect = [SHELL_OFFLINE, SHELL_OFFLINE, dict(ok=True, stdout='0\n'), SHELL_READY]
@@ -471,7 +477,7 @@ class TransportTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'transport_unavailable'):
             self.ensure(self.guest)
         self.manager.adb_connect.assert_called_once_with()
-        self.assertEqual(self.manager.adb.call_count, 4)
+        self.assertEqual(self.manager.adb.call_count, 13)
         self.manager.forward_daemon_port.assert_not_called()
 
     def test_worker_active_after_reconnect_prevents_forward(self):
@@ -497,7 +503,7 @@ class InputRecoveryTests(unittest.TestCase):
     UINPUT = ('stat', '-c', '%t:%T', '/dev/uinput')
     MAPPING = ('cat', '/mnt/vendor/persist_staging/input_events')
     DEVICES = ('ls', '/dev/input')
-    LOGS = ('logcat', '-t', '4000', '-v', 'brief', '-d', '-b', 'all')
+    LOGS = ('logcat', '-t', '30000', '-v', 'brief', '-d', '-b', 'all', '-s', 'init:I')
     CRASH = "init: Service 'zygote' (pid {}) exited with status 127"
     RESTART = ('setprop', 'ctl.restart', 'vendor.inputflinger-hal')
     EVENT7 = ('stat', '-c', '%t:%T', '/dev/input/event7')
