@@ -7,6 +7,8 @@ readonly revision=0a76ed95c3555cce945873b9591fba7e3ea2eb36
 readonly repository=https://github.com/Umiade/xenoid.git
 readonly base_image=redroid/redroid@sha256:b51bde9cef80f7bd7581148192f2b2f4d41f23c6344cfe88eceeb8ddd67490ee
 readonly base_tag=redroid/redroid:15.0.0_64only-latest
+readonly panel_artifact_sha=ef6d0bbb47d2b7b35c03734025696705bce181eb548be61ea9f5e91c2e5c5b89
+panel_prebuilt=0
 install_only=0
 accept_licenses=0
 artifact_archive=
@@ -16,7 +18,7 @@ fail() { printf 'xenoid upstream installer: %s\n' "$*" >&2; exit 1; }
 usage() {
     cat <<'EOF'
 Usage: sudo -H bash install.sh [--install-only] [--accept-android-licenses]
-       [--artifact-archive FILE --artifact-sha256 SHA256]
+       [--panel-prebuilt | --artifact-archive FILE --artifact-sha256 SHA256]
        sudo -H bash install.sh --controller [--check | --rollback] [--controller-root PATH]
 
 Install pinned official Xenoid on fresh Ubuntu 24.04 ARM64. Source builds use
@@ -24,6 +26,7 @@ normal root HOME, validated SDK/NDK/Rust/Gradle and original ArtifactBuilder.
   --install-only                  Prepare and build without creating devices.
   --accept-android-licenses        Accept Android SDK licenses unattended.
   --build-seed DIR SDK_SHA GRADLE_SHA  Restore pinned build dependencies before setup.
+  --panel-prebuilt                Load this release's pinned ARM64 artifacts.
   --artifact-archive FILE          Import a matching genuine build archive.
   --artifact-sha256 SHA256         Required independently trusted archive digest.
 Run from a clone or unpacked release containing the installer and helpers.
@@ -38,6 +41,7 @@ fi
 while (( $# )); do
     case "$1" in
         --install-only) install_only=1; shift ;;
+        --panel-prebuilt) panel_prebuilt=1; shift ;;
         --accept-android-licenses|--accept-android-sdk-licenses) accept_licenses=1; shift ;;
         --build-seed) (( $# >= 4 )) || fail 'Expected build directory and two SHA-256 values.'
             seed=("$2" "$3" "$4"); shift 4 ;;
@@ -47,6 +51,12 @@ while (( $# )); do
         *) fail "Unknown option $1. See --help." ;;
     esac
 done
+source_tree=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+if (( panel_prebuilt )); then
+    [[ -z $artifact_archive && -z $artifact_sha ]] || fail 'Do not override the panel build archive.'
+    artifact_archive="$source_tree/prebuilt/xenoid-arm64.tar.xz"
+    artifact_sha=$panel_artifact_sha
+fi
 [[ -z $artifact_archive && -z $artifact_sha || -n $artifact_archive && $artifact_sha =~ ^[0-9a-f]{64}$ ]] || fail 'Supply both archive and SHA-256.'
 [[ -z $artifact_archive || ( $artifact_archive == /* && -f $artifact_archive && ! -L $artifact_archive ) ]] || fail 'Use an absolute regular archive file.'
 [[ $(uname -s) == Linux && $(uname -m) == aarch64 ]] || fail 'Use native ARM64 Linux.'
@@ -58,7 +68,6 @@ done
 [[ -r /sys/kernel/security/lsm && ,$(cat /sys/kernel/security/lsm), == *,bpf,* ]] || fail 'BPF LSM is inactive. Enable bpf in the host LSM boot configuration and reboot, then rerun; no boot configuration was changed.'
 [[ -r /sys/kernel/btf/vmlinux ]] || fail 'The running kernel must expose vmlinux BTF.'
 [[ -f ${BASH_SOURCE[0]} ]] || fail 'Run install.sh from a clone or unpacked release.'
-source_tree=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 for file in xenoid-fleet install-toolchain.sh scripts/repair-merged-lib64.py scripts/upstream-run.py scripts/package-upstream-build.py scripts/upstream-compatibility.py patches/regeneration-compat.json patches/regeneration-compat.patch control/android_tun.py control/android_webview.py control/upstream_lifecycle.py; do
     [[ -f $source_tree/$file && ! -L $source_tree/$file ]] || fail "Missing release file: $file"
 done
@@ -171,7 +180,16 @@ if [[ -n $artifact_archive ]]; then
     # Stage its unchanged bytes privately; the helper still verifies the
     # independently supplied archive digest and every original artifact.
     install -o root -g root -m 0600 -- "$artifact_archive" "$stage/upstream-build.tar.xz"
-    "${runner[@]}" package-build install --archive "$stage/upstream-build.tar.xz" --sha256 "$artifact_sha" --upstream "$upstream"
+    printf 'Checking ARM64 build archive against the installed source and tools.\n'
+    if "${runner[@]}" package-build install --archive "$stage/upstream-build.tar.xz" --sha256 "$artifact_sha" --upstream "$upstream"; then
+        printf 'ARM64 build archive verified and imported.\n'
+    else
+        rc=$?
+        # Only a pre-publication toolchain mismatch can select the source path.
+        if (( ! panel_prebuilt || rc != 3 )); then exit "$rc"; fi
+        printf 'ARM64 toolchain changed. Building from the pinned source.\n'
+        artifact_archive=
+    fi
 fi
 # The link step uses three libraries from the upstream build image. The
 # Android guest keeps the selected Android 15 digest.
@@ -182,7 +200,14 @@ if [[ -z $artifact_archive ]]; then
     (cd "$upstream" && bash scripts/platform-libs.sh libbinder_ndk.so libcamera_metadata.so libcutils.so)
 fi
 # The original builder validates all current source/tool identities and objects.
-"${runner[@]}" build
+"${runner[@]}" build | tee "$stage/build-result.json"
+python3 - "$stage/build-result.json" <<'PYBUILD'
+import json, sys
+result = json.load(open(sys.argv[1]))
+targets = result['targets']
+reused = sum(row['status'] == 'reused' for row in targets.values())
+print(f"ARM64 build complete. Reused {reused}/{len(targets)} targets in {result['durationMs']} ms.")
+PYBUILD
 "${runner[@]}" profile > "$stage/official-upstream.json"
 install -o root -g root -m 0644 "$stage/official-upstream.json" "$prefix/official-upstream.json"
 install -o root -g root -m 0755 "$source_tree/xenoid-fleet" "$prefix/xenoid-fleet"

@@ -456,10 +456,11 @@ with tempfile.TemporaryDirectory(prefix='fleet-official-') as root:
         archive.extractall(root,filter='data')
     os.umask(0o022)
     options = ['--build-seed', *sys.argv[2:]] if len(sys.argv) > 2 else []
-    raise SystemExit(subprocess.call(['bash','install.sh','--accept-android-licenses','--install-only', *options],cwd=root))
+    raise SystemExit(subprocess.call(['bash','install.sh','--accept-android-licenses','--install-only',
+                                      '--panel-prebuilt', *options],cwd=root))
 """
     log.check()
-    log.write("Building the pinned Android 15 runtime on the new ARM64 host.\n", force=True)
+    log.write("Installing Android 15 from the pinned ARM64 build archive.\n", force=True)
     stream = log.ring()
     try:
         import build_seed

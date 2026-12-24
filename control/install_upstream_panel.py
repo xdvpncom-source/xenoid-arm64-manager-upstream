@@ -16,7 +16,8 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 BOOT = ('deploy/xenoid-qa-zram', 'deploy/xenoid-qa-zram.default', 'deploy/xenoid-qa-zram.service')
 HELPERS = ('first_boot.py', 'device_enrollment.py', 'build_seed.py')
-HOST = BOOT + ('control/build_seed.py', 'install.sh', 'install-toolchain.sh', 'scripts/repair-merged-lib64.py',
+HOST = BOOT + ('control/build_seed.py', 'install.sh', 'install-toolchain.sh', 'prebuilt/xenoid-arm64.tar.xz',
+        'scripts/repair-merged-lib64.py',
         'scripts/upstream-run.py', 'scripts/package-upstream-build.py',
         'scripts/upstream-compatibility.py', 'patches/regeneration-compat.json',
         'patches/regeneration-compat.patch',

@@ -199,6 +199,25 @@ class UpstreamBuildPackageTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'input_or_tool_mismatch'):
             package.consume(self.root, self.archive, pin)
 
+    def test_only_toolchain_drift_can_select_source_before_import(self):
+        pin = self.create()
+        SDK.tool = 'tool-v2'
+        with self.assertRaises(package.IncompatibleBuildTools):
+            package.consume(self.root, self.archive, pin, install=True)
+        with self.assertRaisesRegex(RuntimeError, 'archive_digest') as damaged:
+            package.consume(self.root, self.archive, '0' * 64, install=True)
+        self.assertNotIsInstance(damaged.exception, package.IncompatibleBuildTools)
+        def changed_last(builder, target, original=SDK._identity):
+            if target.output_directory.endswith(SDK.names[-1]):
+                return '0' * 64, '1' * 64
+            return original(builder, target)
+
+        with patch.object(SDK, '_identity', changed_last):
+            with self.assertRaisesRegex(RuntimeError, 'input_or_tool_mismatch') as source:
+                package.consume(self.root, self.archive, pin, install=True)
+        self.assertNotIsInstance(source.exception, package.IncompatibleBuildTools)
+        self.assertEqual((SDK.imported, SDK.published), (0, 0))
+
     def test_successful_import_publishes_cache_only_then_requires_original_ensure(self):
         pin = self.create()
         shutil.rmtree(self.root/'.xenoid/cache/artifacts')

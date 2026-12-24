@@ -101,17 +101,26 @@ def builder_for(root, module):
     return module.ArtifactBuilder(root, environment=dict(os.environ), read_only=True)
 
 
-def validate(builder, names):
+class IncompatibleBuildTools(RuntimeError):
+    """The pinned inputs match, but the receiving toolchain differs."""
+
+
+def validate(builder, names, *, preflight=False):
     records = {}
+    tools_changed = False
     for name in sorted(names):
         record = builder._load_record(name, validate_objects=True)
         require(record is not None, 'original_record_invalid')
         require(re.fullmatch(r'\d{4}-\d\d-\d\dT[0-9:.+Z-]{8,48}',
                              record.as_dict().get('completedAt', '')) is not None,
                 'record_timestamp')
-        require(builder._identity(builder.catalog[name]) ==
-                (record.input_sha256, record.tool_sha256), 'input_or_tool_mismatch')
+        inputs, tools = builder._identity(builder.catalog[name])
+        require(inputs == record.input_sha256, 'input_or_tool_mismatch')
+        tools_changed |= tools != record.tool_sha256
         records[name] = record
+    if preflight and tools_changed:
+        raise IncompatibleBuildTools('upstream_build_input_or_tool_mismatch')
+    require(not tools_changed, 'input_or_tool_mismatch')
     return records
 
 
@@ -263,7 +272,7 @@ def consume(upstream, archive, expected_sha, *, install=False):
         # Select isolated cache file roots only. All upstream catalog, source/
         # tool identity, record and ELF/object validation functions stay intact.
         reader._record_root, reader._object_root = stage / 'records', stage / 'objects'
-        records = validate(reader, module.ALL_TARGETS)
+        records = validate(reader, module.ALL_TARGETS, preflight=install)
         required = {'records/' + n + '.json' for n in records}
         required |= {'objects/' + o.sha256 for r in records.values() for o in r.outputs}
         require({r['path'] for r in manifest['files']} == required, 'unreferenced_payload')
@@ -312,6 +321,9 @@ def main():
 if __name__ == '__main__':
     try:
         main()
+    except IncompatibleBuildTools as error:
+        print(json.dumps({'ok': False, 'error': str(error)}), file=sys.stderr)
+        sys.exit(3)
     except Exception as error:
         print(json.dumps({'ok': False, 'error': str(error) if type(error) is RuntimeError
                           else type(error).__name__}), file=sys.stderr)
