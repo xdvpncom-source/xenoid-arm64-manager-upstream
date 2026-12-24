@@ -113,6 +113,57 @@ class Interruption(unittest.TestCase):
                          ["open", "first", "notification", "resumed", "connect", "close"])
         self.assertEqual(self.cycle.overlay_rechecks, 1)
 
+    def test_late_notification_with_incomplete_first_and_second_samples(self):
+        self.dev.target = "first"
+        original = self.dev.inspect_window
+        arrived, reads = [], []
+
+        def delayed(**kw):
+            if self.dev.phase == "first" and len(self.dev.actions) > 1:
+                if not arrived:
+                    arrived.append(self.dev.now + 16)
+                if self.dev.now >= arrived[0]:
+                    self.dev.phase = "notice"
+            w = original(**kw)
+            if self.dev.phase == "notice":
+                reads.append(self.dev.now)
+                if len(reads) == 1:
+                    w.update(controls=[], stable=False)
+                if len(reads) == 3:
+                    w["controls"].pop()
+            return w
+
+        with patch.object(self.dev, "inspect_window", side_effect=delayed):
+            self.cycle.run(360)
+        self.assertGreaterEqual(len(reads), 5)
+        self.assertEqual(self.cycle.overlay_rechecks, 1)
+        self.assertEqual([x if isinstance(x, str) else x[0] for x in self.dev.actions],
+                         ["open", "first", "notification", "resumed", "connect", "close"])
+
+    def test_foreground_change_never_waits_for_a_different_overlay_or_user(self):
+        self.cycle.vpn_setup = True
+        for mutate in (lambda w: w.update(package="com.example.other"),
+                       lambda w: w.update(display_id=4),
+                       lambda w: w["focus_observation"].update(user=10),
+                       lambda w: w["focus_observation"].update(token="f02b")):
+            w = self.dev.inspect_window()
+            mutate(w)
+            self.cycle.overlay_rechecks = 0
+            with patch.object(self.dev, "inspect_window", return_value=w) as read:
+                self.assertFalse(self.cycle.observe_interruption("adc2", 360))
+                read.assert_called_once()
+            self.assertFalse(self.dev.actions)
+
+    def test_partial_notice_expires_without_input(self):
+        self.cycle.vpn_setup = True
+        self.dev.phase = "notice"
+        w = self.dev.inspect_window()
+        w.update(controls=[])
+        with patch.object(self.dev, "inspect_window", return_value=w):
+            self.assertFalse(self.cycle.observe_interruption("adc2", 360))
+        self.assertLess(self.dev.now, 31)
+        self.assertFalse(self.dev.actions)
+
     def test_unknown_stop_or_ownership_loss_never_continues(self):
         for error in ("Device script is stopping", "The registered Android container is stopped",
                       "The registered instance changed while waiting for ownership", "untrusted diagnostic"):

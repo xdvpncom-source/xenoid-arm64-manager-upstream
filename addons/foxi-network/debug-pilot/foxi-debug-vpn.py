@@ -1282,6 +1282,26 @@ class Cycle:
             return None
         return kind, w["component"], proof["token"], tuple(proof.get("geometry") or ())
 
+    def transition_pending(self, w, old_token):
+        """Only extend observation. This never establishes a transition."""
+        if not w:
+            return True
+        proof = w.get("focus_observation") or {}
+        if (not isinstance(proof, dict) or proof.get("user") not in (0, None)
+                or w.get("display_id") not in (0, None) or proof.get("display_id") not in (0, None)):
+            return False
+        owner, component = w.get("package"), w.get("component")
+        if not owner and not component and not w.get("stable"):
+            return True
+        if owner == NOTICE_PACKAGE and component == NOTICE_WINDOW and not self.notify_handled:
+            return True
+        if owner != self.package:
+            return False
+        if component == MAIN:
+            return True
+        return (component == self.package + "/com.google.android.gms.ads.AdActivity"
+                and proof.get("token") in (None, old_token))
+
     def observe_interruption(self, old_token, deadline):
         """Read only. A changed foreground never implies that input succeeded."""
         if (not self.vpn_setup or not old_token or self.overlay_rechecks
@@ -1301,25 +1321,34 @@ class Cycle:
             window = self.observe()
             target = self.transition_target(window)
             if target:
-                break
-            if window:
-                marker = self.close_marker(window)
-                if not marker or marker[0] != old_token:
+                if target[2] == old_token or time.monotonic() >= until:
                     return False
+                kind, component, token, _ = target
+                if kind == "vpn":
+                    activities = self.check._shell("dumpsys", "activity", "-a", "activities")
+                    if not vpn_request_matches(activities, self.package, self.check.identity[1], 0, 0):
+                        return False
+                if self.device.app_package() != self.package or self.check._identity() != self.check.identity:
+                    raise DebugBuildRequired("Application identity changed")
+                fresh = self.observe()
+                verified = self.transition_target(fresh)
+                if verified == target:
+                    break
+                # The hierarchy can be one frame behind WM while Android
+                # takes focus. Discard both samples and require a new pair.
+                if verified or kind == "vpn" or not self.transition_pending(fresh, old_token):
+                    return False
+                if fresh and fresh.get("component"):
+                    proof = fresh.get("focus_observation") or {}
+                    if fresh["component"] != component or proof.get("token") not in (None, token):
+                        return False
+            elif not self.transition_pending(window, old_token):
+                return False
             time.sleep(min(POLL_SECONDS, max(0, until - time.monotonic())))
         else:
+            self.log("Overlay observation expired without two stable foreground samples")
             return False
-        if target[2] == old_token or time.monotonic() >= until:
-            return False
-        kind, component, token, _ = target
-        if kind == "vpn":
-            activities = self.check._shell("dumpsys", "activity", "-a", "activities")
-            if not vpn_request_matches(activities, self.package, self.check.identity[1], 0, 0):
-                return False
-        if self.device.app_package() != self.package or self.check._identity() != self.check.identity:
-            raise DebugBuildRequired("Application identity changed")
-        fresh = self.observe()
-        if self.transition_target(fresh) != target:
+        if time.monotonic() >= until:
             return False
         # read_focus can unwind into a fresh cycle on a transient error. At
         # this point a failed read must instead leave the round unconfirmed.
