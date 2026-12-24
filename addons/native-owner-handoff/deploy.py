@@ -30,7 +30,7 @@ RESOURCE = 'device_profile_transport.py'
 SERVICE = 'xenoid-fleet-control.service'
 RECOVERY = Path('/opt/xenoid-fleet-panel/loop-recovery')
 RECOVERY_PINS = {
-    'compatibility.py': '6973588bc53181300a499ea1c8fc14024e68c7597f21fa38f088c8da8c08843b',
+    'compatibility.py': '0b5df41f4f93344b0940d95110d2de6d5aaf512d7f63f0263cd108be0525bae0',
     'host.py': '05896aa0a3f431f4599e2df52a6d77c79c7dec85c29b537301d020593bdf48ff',
 }
 SCHEMA = 'dev.xenoid.controller-pre-owner-handoff-deployment/v1'

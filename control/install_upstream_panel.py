@@ -16,7 +16,9 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 BOOT = ('deploy/xenoid-qa-zram', 'deploy/xenoid-qa-zram.default', 'deploy/xenoid-qa-zram.service')
-HELPERS = ('first_boot.py', 'device_enrollment.py', 'build_seed.py')
+BASE_HELPERS = ('first_boot.py', 'device_enrollment.py', 'build_seed.py')
+CONTROLLER_HELPERS = ('upstream_input.py', 'apk_uninstall.py')
+HELPERS = BASE_HELPERS + CONTROLLER_HELPERS
 HOST = BOOT + ('control/build_seed.py', 'install.sh', 'install-toolchain.sh', 'prebuilt/xenoid-arm64.tar.xz',
         'scripts/repair-merged-lib64.py',
         'scripts/upstream-run.py', 'scripts/package-upstream-build.py',
@@ -48,7 +50,10 @@ PREPARE = '        result = ssh.root(["python3", "-c", INSTALL], stdin=json.dump
 BACKUP = '.xenoid-upstream-v1'
 GRAPHICS_SHA256 = "311aef17df2d13d20d8a1edb5155b3f1caa6565d7206e6fb0c288cf56d8eaefb"
 OPERATE = '    def _operate(self, host, ssh, action, ids, parameters, log):\n'
-ROUTE = '''        import upstream_panel
+ROUTE = '''        if action == "apk_uninstall":
+            from apk_uninstall import uninstall
+            return uninstall(self.storage, host, ssh, ids, parameters, log)
+        import upstream_panel
         if upstream_panel.dispatch(self, host, ssh, action, ids, parameters, log):
             return
 '''
@@ -58,13 +63,15 @@ OLD = '''                    proof, verified = install_apk_with_readback(
                         self, ssh, host_id, device_id, identity, previous, old_apk,
                         new_apk, parameters, target, log)
 '''
-NEW = '''                    if parameters.get("enrollment_only"):
+BINDING = '                    previous = self.storage.installed_apk_binding(host_id, device_id)\n'
+ENROLLMENT = '''                    if parameters.get("enrollment_only"):
                         expected = parameters["identities"][host_id][device_id]
                         prior = parameters.get("retired_bindings", {}).get(device_id)
                         if (not official_runtime or previous != prior or not expected.get("container_id")
                                 or expected["container_id"] != identity.get("container_id")):
                             raise RemoteError("Android runtime or APK binding changed before enrollment")
-                    import upstream_panel
+'''
+NEW = '''                    import upstream_panel
                     if upstream_panel.official(ssh) != official_runtime:
                         raise RemoteError("Host runtime changed during APK deployment")
                     if official_runtime:
@@ -79,10 +86,11 @@ NEW = '''                    if parameters.get("enrollment_only"):
 ''' + ''.join('    ' + line for line in OLD.splitlines(keepends=True))
 WORKERS = '    with ThreadPoolExecutor(max_workers=3) as executor:'
 EDGE = 'def thumbnail(raw, max_edge=480):'
+BOUNDS = 'if not (1 <= width <= 480 and 1 <= height <= 480):'
 ECO = '''    from pathlib import Path
     eco = Path("/opt/xenoid-fleet/official-upstream.json").is_file()
     if eco:
-        converter = converter.replace("def thumbnail(raw, max_edge=480):", "def thumbnail(raw, max_edge=320):")
+        converter = converter.replace("def thumbnail(raw, max_edge=480):", "def thumbnail(raw, max_edge=640):")
     with ThreadPoolExecutor(max_workers=1 if eco else 3) as executor:'''
 
 
@@ -165,6 +173,9 @@ def has_manual_start(scripts):
 def build(originals, converter):
     need(converter.count(EDGE.encode()) == 1, 'Unexpected thumbnail converter')
     jobs = once(originals['jobs.py'].decode(), OPERATE, OPERATE + ROUTE)
+    if 'def _execute_host(' in jobs:
+        jobs = once(jobs, '        if task.action == "apk_install":\n            if error is not None:',
+                    '        if task.action in {"apk_install", "apk_uninstall"}:\n            if error is not None:')
     jobs = once(jobs, APKMETHOD, APKMETHOD.replace('log):', 'log, *, official_runtime=False):'))
     call = 'self._transfer_apk(ssh, host["id"], {device_id: current[device_id] for device_id in eligible}, parameters, log)'
     after_install = """
@@ -173,8 +184,11 @@ def build(originals, converter):
             warm_network(self, host["id"], ssh, parameters, log)"""
     jobs = once(jobs, call, call[:-1] + ', official_runtime=official_runtime)' + after_install)
     jobs = once(jobs, TRANSFER, TRANSFER.replace('log):', 'log, *, official_runtime=False):'))
+    # Validate enrollment against the original binding before deriving the superseded APK.
+    jobs = once(jobs, BINDING, BINDING + ENROLLMENT)
     jobs = once(jobs, OLD, NEW)
     preview = once(originals['preview_remote.py'].decode(), WORKERS, ECO)
+    preview = once(preview, BOUNDS, BOUNDS.replace('480', '640'))
     scripts = once(originals['device_scripts.py'].decode(), PREPARE,
                    '        import upstream_panel\n        files = upstream_panel.automation_files(ssh, files)\n' + PREPARE)
     has_readiness = has_manual_start(scripts)
@@ -221,15 +235,18 @@ def copy_state(source, target):
     return result
 
 
-def publish(root, files, previous):
+def publish(root, files, previous, preserved=()):
     # Publish dependencies before the controller files that import them.
     added = ADDED + ((READINESS_FILE,) if READINESS_FILE in files else ())
     for key in (*added, 'preview_remote.py', 'device_scripts.py', 'jobs.py'):
+        if key in preserved:
+            need(read(root/key) == files[key], 'Existing helper changed during publication')
+            continue
         reference = root/(key if key in previous else 'jobs.py')
         replace(root/key, files[key], reference.stat())
 
 
-def upgrade(root, backup, manifest, files):
+def upgrade(root, backup, manifest, files, preserved):
     """Keep the verified installed revision recoverable until publication."""
     previous = manifest['after']
     with tempfile.TemporaryDirectory(prefix='.controller-upgrade-', dir=root) as temporary:
@@ -246,15 +263,16 @@ def upgrade(root, backup, manifest, files):
              and all(read(backup/key) == read(saved_backup/key) for key in (*ORIGINAL, 'manifest.json')),
              'Controller changed during upgrade preparation')
         try:
-            publish(root, files, previous)
-            updated = {**manifest, 'after': digests(files)}
+            publish(root, files, previous, preserved)
+            updated = {**manifest, 'after': digests(files), 'preserved': sorted(preserved)}
             replace(backup/'manifest.json', json.dumps(updated).encode(), (backup/'manifest.json').stat())
         except BaseException:
             # Rename already-staged bytes rather than allocating another copy
             # while recovering from a failed replacement or exhausted storage.
             for key in previous:
-                os.replace(installed/key, root/key)
-            for key in set(files) - set(previous):
+                if key not in preserved:
+                    os.replace(installed/key, root/key)
+            for key in set(files) - set(previous) - preserved:
                 (root/key).unlink(missing_ok=True)
             os.replace(saved_backup/'manifest.json', backup/'manifest.json')
             raise
@@ -268,16 +286,23 @@ def apply(root, *, check=False, rollback=False):
     converter = read(root/'preview_capture.py')
     old = {key: read((backup if installed else root)/key) for key in ORIGINAL}
     managed_added = set()
+    preserved = set()
     if installed:
         manifest = json.loads(read(backup/'manifest.json'))
         need(digests(old) == manifest['before'], 'Backup content changed')
         after = manifest['after']
-        variants = (PREVIOUS_ADDED, BRIDGE_ADDED, PREVIOUS_ADDED + HELPERS, ADDED)
+        prior = BRIDGE_ADDED + BASE_HELPERS
+        variants = (PREVIOUS_ADDED, BRIDGE_ADDED, PREVIOUS_ADDED + BASE_HELPERS,
+                    PREVIOUS_ADDED + HELPERS, prior, ADDED)
         if READINESS_IMPORT.encode() in old['device_scripts.py'].splitlines():
-            variants += (ADDED + (READINESS_FILE,),)
+            variants += (prior + (READINESS_FILE,), ADDED + (READINESS_FILE,))
         allowed = tuple(set(ORIGINAL + variant) for variant in variants)
         need(set(after) in allowed, 'Invalid backup manifest')
         managed_added = after.keys() - ORIGINAL
+        retained = manifest.get('preserved', [])
+        need(isinstance(retained, list) and all(k in CONTROLLER_HELPERS and k in after for k in retained),
+             'Invalid preserved helper manifest')
+        preserved.update(retained)
         for key in after:
             path = root/key
             if key in managed_added and not path.exists() and not path.is_symlink():
@@ -290,7 +315,7 @@ def apply(root, *, check=False, rollback=False):
             if not check:
                 for key in ORIGINAL:
                     replace(root/key, old[key], (root/key).stat())
-                for key in managed_added:
+                for key in managed_added - preserved:
                     (root/key).unlink(missing_ok=True)
                 for key in (*ORIGINAL, 'manifest.json'):
                     (backup/key).unlink()
@@ -301,14 +326,20 @@ def apply(root, *, check=False, rollback=False):
     need(hashlib.sha256(read(root/'qa_graphics.py')).hexdigest() == GRAPHICS_SHA256,
          'Unsupported graphics helper. Check the Fleet controller version before installing')
     files = build(old, converter)
-    for key in files.keys() - ORIGINAL - managed_added:
+    # Existing controller-owned helpers must match exactly. Keep their ownership
+    # and contents intact across installation, upgrades and rollback.
+    for key in CONTROLLER_HELPERS:
+        if key in preserved or (key not in managed_added and os.path.lexists(root/key)):
+            need(read(root/key) == files[key], 'Unrecognized existing controller helper ' + key)
+            preserved.add(key)
+    for key in files.keys() - ORIGINAL - managed_added - preserved:
         need(not os.path.lexists(root/key), 'An unmanaged file already exists at ' + key)
     if installed:
         if digests(files) == after:
             return 'Verified existing bridge'
         if check:
             return 'Controller bridge upgrade validated'
-        upgrade(root, backup, manifest, files)
+        upgrade(root, backup, manifest, files, preserved)
         return 'Upgraded the controller bridge'
     if check:
         return 'Controller and host package validated'
@@ -317,11 +348,12 @@ def apply(root, *, check=False, rollback=False):
         stage.mkdir(mode=0o700)
         for key in ORIGINAL:
             (stage/key).write_bytes(old[key])
-        (stage/'manifest.json').write_text(json.dumps({'before': digests(old), 'after': digests(files)}))
+        (stage/'manifest.json').write_text(json.dumps({'before': digests(old), 'after': digests(files),
+                                                    'preserved': sorted(preserved)}))
         need(all(read(root/key) == old[key] for key in ORIGINAL), 'Controller was updated concurrently')
         stage.rename(backup)
     try:
-        publish(root, files, ORIGINAL)
+        publish(root, files, ORIGINAL, preserved)
     except BaseException:
         apply(root, rollback=True)
         raise

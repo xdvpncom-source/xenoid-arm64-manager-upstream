@@ -209,11 +209,11 @@ class Installer(unittest.TestCase):
         self.root = Path(d.name)
         jobs = ("class Jobs:\n" + bridge.OPERATE + "        pass\n" + bridge.APKMETHOD +
                 '        self._transfer_apk(ssh, host["id"], {device_id: current[device_id] for device_id in eligible}, parameters, log)\n' +
-                bridge.TRANSFER + "        if True:\n" + bridge.OLD)
+                bridge.TRANSFER + "        if True:\n" + bridge.BINDING + bridge.OLD)
         (self.root/"jobs.py").write_text(jobs)
         (self.root/"qa_graphics.py").write_bytes((ROOT/"qa/qa_graphics.py").read_bytes())
         (self.root/"device_scripts.py").write_text("class Scripts:\n    def _prepare(self, ssh):\n"+bridge.PREPARE+"\n")
-        (self.root/"preview_remote.py").write_text("def main():\n" + bridge.WORKERS + "\n        pass\n")
+        (self.root/"preview_remote.py").write_text("def main():\n    " + bridge.BOUNDS + "\n        raise ValueError\n" + bridge.WORKERS + "\n        pass\n")
         (self.root/"preview_capture.py").write_text(bridge.EDGE + "\n    pass\n")
 
     def snapshot(self):
@@ -248,7 +248,10 @@ class Installer(unittest.TestCase):
         self.assertEqual(after["upstream_regeneration.py"],
                          (ROOT/"control/upstream_regeneration.py").read_bytes())
         self.assertEqual(old["qa_graphics.py"], after["qa_graphics.py"])
-        self.assertIn(b"max_edge=320", after["preview_remote.py"])
+        self.assertIn(b"max_edge=640", after["preview_remote.py"])
+        self.assertIn(b"width <= 640 and 1 <= height <= 640", after["preview_remote.py"])
+        self.assertIn(b'if action == "apk_uninstall":', after["jobs.py"])
+        self.assertEqual(after["upstream_input.py"], (ROOT/"control/upstream_input.py").read_bytes())
         bridge.apply(self.root)
         self.assertEqual(after, self.snapshot())
         bridge.apply(self.root, rollback=True)
@@ -259,6 +262,38 @@ class Installer(unittest.TestCase):
         with self.assertRaises(ValueError):
             bridge.apply(self.root)
         self.assertFalse((self.root/bridge.BACKUP).exists())
+
+    def test_upgrade_v102_preserves_preexisting_controller_helpers_through_rollback(self):
+        helpers = {name: (ROOT/'control'/name).read_bytes() for name in bridge.CONTROLLER_HELPERS}
+        before = self.snapshot()
+        bridge.apply(self.root)
+        manifest_path = self.root/bridge.BACKUP/'manifest.json'
+        manifest = json.loads(manifest_path.read_text())
+        manifest.pop("preserved")
+        for name in helpers:
+            del manifest["after"][name]
+        manifest_path.write_text(json.dumps(manifest))
+        existing = {name: (self.root/name).stat().st_ino for name in helpers}
+        self.assertEqual(bridge.apply(self.root, check=True), 'Controller bridge upgrade validated')
+        self.assertEqual(bridge.apply(self.root), 'Upgraded the controller bridge')
+        self.assertEqual(bridge.apply(self.root), 'Verified existing bridge')
+        self.assertEqual(json.loads(manifest_path.read_text())["preserved"], sorted(helpers))
+        bridge.apply(self.root, rollback=True)
+        self.assertEqual(self.snapshot(), {**before, **helpers})
+        self.assertEqual(existing, {name: (self.root/name).stat().st_ino for name in helpers})
+
+    def test_unrelated_or_linked_controller_helper_is_never_claimed(self):
+        helper = self.root/'upstream_input.py'
+        helper.write_text('# different controller helper\n')
+        before = self.snapshot()
+        with self.assertRaisesRegex(ValueError, 'Unrecognized existing'):
+            bridge.apply(self.root)
+        self.assertEqual(self.snapshot(), before)
+        helper.unlink()
+        helper.symlink_to(ROOT/'control/upstream_input.py')
+        with self.assertRaisesRegex(ValueError, 'regular file'):
+            bridge.apply(self.root, check=True)
+        self.assertTrue(helper.is_symlink())
 
     def test_previous_bridge_upgrade_check_apply_and_rollback(self):
         original = self.snapshot()

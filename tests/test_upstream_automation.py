@@ -25,9 +25,13 @@ class TestAutomation(unittest.TestCase):
         self.payload = {name:(ROOT/"qa"/name).read_text() for name in
                         ["script_host.py", "script_runtime.py", "qa_graphics.py", "identity_reservations.py",
                          "qa_ui_preferences.py", "qa_host_memory.py", "qa_resource_runtime.py",
-                         "qa_profile_runtime.py", "qa_ui_reader.py"]}
+                         "qa_profile_runtime.py", "qa_ui_reader.py", "qa_input_ready.py"]}
         self.ssh = Mock()
         self.ssh.root.return_value = SimpleNamespace(stdout=json.dumps(profile).encode(), code=0)
+        module = SimpleNamespace(**runpy.run_path(str(ROOT / "control/upstream_input.py")))
+        imports = patch.dict(sys.modules, {"upstream_input": module})
+        imports.start()
+        self.addCleanup(imports.stop)
         self.staged = panel.automation_files(self.ssh, self.payload)
         self.mod = mod = ModuleType("qa_graphics")
         mod.__file__ = "qa_graphics.py"
@@ -255,10 +259,14 @@ class TestAutomation(unittest.TestCase):
         self.assertIs(result, self.mod.official_resources.return_value)
         self.mod.official_resources.assert_called_once_with("phone-1", self.config, self.host, force=True, broker="broker")
 
-    def test_profile_capture_normalizes_only_legacy_render_contract(self):
+    def test_profile_capture_filters_only_missing_empty_legacy_fields(self):
         original, adapted = self.payload["qa_profile_runtime.py"], self.staged["qa_profile_runtime.py"]
         inserted = '    resource = {**resource, "render_fps": None}\n'
-        self.assertEqual(adapted.replace(inserted, "", 1), original)
+        validate = '    policy = validate_policy(raw, [actual])\n'
+        start = adapted.index('    optional_fields = {')
+        end = adapted.index('    if not policy["enabled"]:', start)
+        restored = adapted[:start] + validate + adapted[end:]
+        self.assertEqual(restored.replace(inserted, "", 1), original)
         method = next(node for node in ast.parse(adapted).body if isinstance(node, ast.FunctionDef) and node.name == "capture_plan")
         with tempfile.TemporaryDirectory() as folder:
             policy_path, resource_path = Path(folder) / "policy", Path(folder) / "resource"
@@ -281,6 +289,27 @@ class TestAutomation(unittest.TestCase):
                              "physical_size": [1440, 3120], "physical_density": 560})
             self.assertEqual(resource["render_fps"], 15)
             self.assertIsNone(namespace["_fresh_contract"].call_args.args[0]["render_fps"])
+            fields = {
+                "build.baseband": {"enabled": False, "values": []},
+                "build.date_utc": {"enabled": True, "values": []},
+                "build.user": {"enabled": True, "values": ["test"]},
+                "build.host": {"enabled": False, "values": [], "other": 1},
+                "provenance.sensorRegistry": {"enabled": 1, "values": []},
+                "other": {"enabled": True, "values": []},
+            }
+            raw = {"enabled": True, "fields": fields}
+            previous = copy.deepcopy(raw)
+            namespace["field_catalog"] = lambda current: [{"path": "build.date_utc"}]
+            namespace["_read_json"] = lambda path: resource if path == resource_path else raw
+            validate = namespace["validate_policy"]
+            validate.return_value = {"enabled": False}
+            self.assertIsNone(namespace["capture_plan"]("broker", "manager", {}, None))
+            seen = validate.call_args.args[0]
+            self.assertEqual(seen["fields"], {k: v for k, v in fields.items() if k != "build.baseband"})
+            self.assertEqual(raw, previous)
+            validate.side_effect = ValueError("unrecognized field")
+            with self.assertRaisesRegex(RuntimeError, "profile_policy_incompatible"):
+                namespace["capture_plan"]("broker", "manager", {}, None)
 
     def test_new_scoped_helper_source_pins_reject_unknown_versions(self):
         for name, message in (("qa_host_memory.py", "host VM helper"),
@@ -329,7 +358,7 @@ class TestAutomation(unittest.TestCase):
         with tempfile.TemporaryFile() as lock:
             return self.mod.worker_boundary(1, self.config, self.host, lock.fileno())
 
-    def test_payload_preserves_sdk_and_adapts_only_worker_entry(self):
+    def test_payload_preserves_sdk_and_limits_changes_to_worker_and_touch_adapters(self):
         self.assertEqual(self.payload.keys(), self.staged.keys())
         self.assertEqual(self.payload["script_runtime.py"], self.staged["script_runtime.py"])
         self.assertNotEqual(self.payload["qa_graphics.py"], self.staged["qa_graphics.py"])
@@ -359,7 +388,10 @@ class TestAutomation(unittest.TestCase):
         old_rate = before[before.index(marker):before.index(end, before.index(marker))]
         new_rate = restored[restored.index(marker):restored.index(end, restored.index(marker))]
         restored = restored.replace(new_rate, old_rate)
-        self.assertEqual(restored, before)
+        baseline, helper = sys.modules['upstream_input'].adapt_native_input(
+            before, self.payload['qa_input_ready.py'])
+        self.assertEqual(restored, baseline)
+        self.assertEqual(self.staged['qa_input_ready.py'], helper)
 
     def test_optional_maintenance_migration_is_explicit_and_idempotent(self):
         change = self.mod.preserve_optional_maintenance

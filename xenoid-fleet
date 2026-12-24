@@ -1000,7 +1000,7 @@ def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     parser = argparse.ArgumentParser(prog="xenoid-fleet", description=__doc__)
     installed_official = (INSTALL_ROOT / "official-upstream.json").is_file()
-    version = "v1.0.2" if installed_official else VERSION
+    version = "v1.0.3" if installed_official else VERSION
     parser.add_argument("--version", action="version", version=f"%(prog)s {version}")
     commands = parser.add_subparsers(dest="action", required=True)
     graphics = commands.add_parser("graphics", help="manage the independent QA reported renderer name")

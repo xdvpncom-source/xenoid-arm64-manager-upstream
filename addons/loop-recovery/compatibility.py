@@ -37,7 +37,7 @@ PREVIOUS_START_DEPENDENCIES = {
     "build_seed.py": "6a112a27deb2edecfad4723502e95a78c47f73a5f09ed02b371c2bf2e5790f76",
     "official_start_readiness.py": "27e3fb70f7afc891119efa9b5217aa19f7b80f0739f25e5aac54f739445b9bbc",
 }
-OFFICIAL_START_DEPENDENCIES = {
+V102_START_DEPENDENCIES = {
     "jobs.py": "ea54a170e39375568bf7304a09199517d55262bf1d6823dc9a982e00cab5f9e9",
     "upstream_panel.py": "050638a2b9fb2d4241c6d3fbb42c27f70e9b904369f144923bcafeed09fe1bba",
     "upstream_worker.py": "e925f2e21d04d39af6b1af29c78d3c1b3796de2badd9efa1da9ac5c9125f19ba",
@@ -47,6 +47,15 @@ OFFICIAL_START_DEPENDENCIES = {
     "device_enrollment.py": "d792747da67a95922f79f3a365de5c7e63004664e37134f3024392a0aeafcbc3",
     "build_seed.py": "6a112a27deb2edecfad4723502e95a78c47f73a5f09ed02b371c2bf2e5790f76",
     "official_start_readiness.py": "27e3fb70f7afc891119efa9b5217aa19f7b80f0739f25e5aac54f739445b9bbc",
+}
+OFFICIAL_START_DEPENDENCIES = {
+    **V102_START_DEPENDENCIES,
+    "jobs.py": "ebdec4db5ef21962b8070ac82564300257f0ca2575230a4d3c74e53216fdde25",
+    "upstream_panel.py": "234e9d7d113092576e99fe82c5af5fe367b6f8aafbef8e2cdea0e66372554953",
+    "upstream_worker.py": "9d71f7a980f5ac9fd9a9d209e5416e2d30837c56296e379d1343c2eb69c6c830",
+    "official-host.tar.gz": "cde159ce8294b7c38ad73806a178ebf59234a7da4c1faa1a611ace18448c4af5",
+    "upstream_input.py": "f43b756583423a9750b89b202b9e3dec31001512a012f7b3d750b21db16f88e1",
+    "apk_uninstall.py": "2ab704152707c4087956b0b30c96b1169ab59389ef135e71ce6131a858ba52c4",
 }
 TRUSTED_PANEL_APIS = {
     OFFICIAL_START_API: OFFICIAL_START_DEPENDENCIES,
@@ -86,18 +95,22 @@ def validate_panel(panel, *, owner=0):
     sha = lambda raw: hashlib.sha256(raw).hexdigest()
     controller = sha(_read(panel / "device_scripts.py", owner=owner))
     need(controller in TRUSTED_PANEL_APIS, "panel_changed")
-    expected = {"qa_ui_reader.py": READER, **TRUSTED_PANEL_APIS[controller]}
-    actual = {}
-    for name, pin in expected.items():
+    reader = sha(_read(panel / "qa_ui_reader.py", owner=owner))
+    need(reader == READER, "reader_changed")
+    actual = {"qa_ui_reader.py": reader}
+    variants = [TRUSTED_PANEL_APIS[controller]]
+    if controller == OFFICIAL_START_API:
+        variants.extend([V102_START_DEPENDENCIES, PREVIOUS_START_DEPENDENCIES])
+    # Read each file once. As soon as one pin differs, exclude that entire
+    # release. Only the new release requires the two additional helpers.
+    for name in TRUSTED_PANEL_APIS[controller]:
+        if all(name not in variant for variant in variants):
+            continue
         actual[name] = sha(_read(panel / name, owner=owner))
-        if name == "qa_ui_reader.py":
-            need(actual[name] == pin, "reader_changed")
-    # Both versions use the same controller import. Accept an entire reviewed
-    # dependency set, never a mixture of files from two installations.
-    if actual != expected:
-        need(controller == OFFICIAL_START_API
-             and actual == {"qa_ui_reader.py": READER, **PREVIOUS_START_DEPENDENCIES},
-             "dependency_changed")
+        variants = [variant for variant in variants if variant.get(name) == actual[name]]
+        need(variants, "dependency_changed")
+    need(any(actual == {"qa_ui_reader.py": reader, **variant} for variant in variants),
+         "dependency_changed")
     return {"controller": controller, "dependencies": actual}
 
 

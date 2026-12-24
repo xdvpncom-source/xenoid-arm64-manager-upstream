@@ -5,6 +5,63 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import time
+
+
+_FOXI_TEST_APK = "624c98ba4ce6b80697c1e1c2e16008647e2b5340e005f2771043c9771c7f3972"
+
+
+def _foxi_debug_assignment(config):
+    if not isinstance(config, dict):
+        return False
+    apk = config.get("assigned_apk") or {}
+    return (config.get("script_id") == 8 and config.get("shared_app") is True
+            and config.get("verify_apk") is True and config.get("identity_reservations") is True
+            and isinstance(apk, dict) and apk.get("sha256") == _FOXI_TEST_APK
+            and config.get("assigned_apk_size") == 100197720)
+
+
+def _foxi_debug_snapshot(broker, active, owned, before, read):
+    """Consume only this iteration's native status. Any uncertainty costs a normal check."""
+    origin = getattr(broker, "manager", None)
+    ticket = getattr(origin, "_foxi_start_status", None)
+    if not isinstance(ticket, tuple) or len(ticket) != 4:
+        return None
+    origin._foxi_start_status = None
+    stamp, binding, resources, status = ticket
+    scope = getattr(broker, "regeneration_receipts", None)
+    config = broker.config
+    if (not _foxi_debug_assignment(config) or scope is None or scope.iteration < 2
+            or getattr(getattr(scope, 'folder', None), 'name', None) != str(binding[0])
+            or scope.run != config.get("run_id") or broker.android_user() not in ("current", "0", 0)
+            or broker.resolved_app != "com.foxivpn.company" or before != resources
+            or getattr(origin, "_fleet_start_binding", None) is not None
+            or not 0 <= time.monotonic() - stamp <= 8):
+        return None
+    from qa_graphics import pending
+    number = binding[0]
+    if pending(active, owned, number) or _official_binding(number, config, active, owned) != binding:
+        return None
+    # Match the actual installed test binary, not a package name or a prior
+    # iteration's assignment cache. No launch, input or settings changes here.
+    try:
+        path = read(active, ["pm", "path", "--user", "0", "com.foxivpn.company"], 4096)
+        if not re.fullmatch(r"package:/data/app/[^\s]+/base\.apk", path):
+            return None
+        path = path[8:]
+        if (read(active, ["sha256sum", path], 4096).split() != [_FOXI_TEST_APK, path]
+                or read(active, ["getprop", "sys.boot_completed"], 64) != "1"
+                or time.monotonic() - stamp > 8):
+            return None
+    except (OSError, ValueError):
+        return None
+    except RuntimeError as error:
+        # A plain command error can fall back. Do not mask a stop, ownership
+        # change, or a deadline reported by the transport.
+        if type(error) is not RuntimeError or broker.stopping.is_set():
+            raise
+        return None
+    return status
 
 
 def _official_resource_binding(manager, owned):
@@ -129,7 +186,13 @@ def _official_resources_verified(name, config, manager, *, force=False, broker=N
         # status() is observational and in-process. The CLI acquires a second
         # process lock and cannot be invoked while this transaction owns EX.
         with budget:
-            status = active.status()
+            status = None
+            if (resource_policy and force and host_vm.get("changed") is not True
+                    and _foxi_debug_assignment(getattr(broker, "config", None))):
+                status = _foxi_debug_snapshot(broker, active, current, before, read)
+            reused = status is not None
+            if status is None:
+                status = active.status()
         if not isinstance(status, dict):
             raise ValueError("official_resource_status_unproven")
         runtime = status.get("runtimeIdentity") or {}
@@ -167,6 +230,7 @@ def _official_resources_verified(name, config, manager, *, force=False, broker=N
         if config.get(key) is not None and config[key] != actual:
             unsupported[key] = config[key]
     return {"instance": name, "ok": True, "native_runtime": True,
+            **({"foxi_debug_start_verified": True} if reused else {}),
             "changed": host_vm.get("changed") is True, "restarted": False,
             "resource_policy_changed": False, "legacy_policy_applied": False,
             "unsupported_legacy_fields": unsupported, "host_vm": host_vm,
@@ -248,6 +312,10 @@ def verify_official_start(folder, config, manager):
             or pending(manager, owned, number)
             or _official_binding(number, config, manager, owned) != checked):
         raise ValueError("official_start_binding_changed")
+    ticket = getattr(manager, "_foxi_boundary_status", None)
+    if isinstance(ticket, tuple) and len(ticket) == 4 and ticket[1] == checked:
+        manager._foxi_start_status = ticket
+        manager._foxi_boundary_status = None
 
 
 def worker_boundary(number, config, manager, gate_fd):
@@ -266,10 +334,13 @@ def worker_boundary(number, config, manager, gate_fd):
                 raise ValueError("official_worker_container_changed")
             binding = (_official_binding(number, config, manager, owned)
                        if config.get("identity_reservations") is True else None)
-            return cid, binding
+            resources = _official_resource_binding(manager, owned) if _foxi_debug_assignment(config) else None
+            return cid, binding, resources
 
     try:
         manager._fleet_start_binding = None
+        manager._foxi_boundary_status = None
+        manager._foxi_start_status = None
         name = "phone-" + str(number)
         if manager.context.instance_name != name:
             return {"ok": False, "code": "official_worker_instance_changed"}
@@ -285,6 +356,7 @@ def worker_boundary(number, config, manager, gate_fd):
                 return {"ok": True, "deferred": True, "reason": "recorded_transaction_or_runtime_pending"}
             # The original CLI takes its own instance lock. Never hold it here.
             status = _official_status(name)
+            observed_at = time.monotonic()
             current = status.get("runtimeIdentity") or {}
             if (status.get("ok") is not True or status.get("running") is not True
                     or status.get("containerContractMatches") is not True
@@ -297,6 +369,8 @@ def worker_boundary(number, config, manager, gate_fd):
             if observe() != before:
                 return {"ok": False, "code": "official_worker_runtime_changed"}
             manager._fleet_start_binding = before[1]
+            if before[2] is not None:
+                manager._foxi_boundary_status = (observed_at, before[1], before[2], status)
             return {"ok": True, "deferred": False, "instance": name}
         finally:
             fcntl.flock(gate_fd, fcntl.LOCK_SH)

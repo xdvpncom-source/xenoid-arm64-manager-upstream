@@ -110,6 +110,8 @@ def automation_files(ssh, files):
               "    def set_frame_rate(self, fps, timeout=None):\n"
               "        from qa_graphics import official_frame_rate\n"
               "        return official_frame_rate(self, fps, timeout=timeout)\n\n" + worker[end:])
+    from upstream_input import adapt_native_input
+    worker, input_helper = adapt_native_input(worker, files["qa_input_ready.py"])
     # Recovery can precede script execution and switch to an older configuration.
     # Check the requesting workflow before that switch and before any new plan.
     direct = '        if type(timeout) is not int or timeout < 0:\n            raise ValueError("Regeneration timeout must be a nonnegative integer; zero is unlimited")\n'
@@ -153,6 +155,34 @@ def automation_files(ssh, files):
                         '"physical_density": display["physical_density"]}\n')
     profiles = profiles.replace(profile_resource,
                                 profile_resource + '    resource = {**resource, "render_fps": None}\n', 1)
+    # Some earlier templates list empty fields that the official A15
+    # profile does not expose. Never discard an actual value or change
+    # the stored policy. Preserve the strict validator for all other paths.
+    compatibility = """    optional_fields = {
+        'build.baseband', 'build.date_utc', 'build.host', 'build.user',
+        'provenance.aospBoardConfig', 'provenance.aospProduct',
+        'provenance.cameraGeometryConfidence', 'provenance.factoryImage',
+        'provenance.officialSpecs', 'provenance.retainedImageHardware',
+        'provenance.sensorRegistry',
+    }
+    fields = raw.get('fields')
+    if isinstance(fields, dict):
+        available = {item['path'] for item in field_catalog(actual)}
+        raw = dict(raw, fields={
+            name: row for name, row in fields.items()
+            if not (name in optional_fields and name not in available
+                    and isinstance(row, dict) and set(row) == {'enabled', 'values'}
+                    and type(row['enabled']) is bool and row['values'] == [])
+        })
+    try:
+        policy = validate_policy(raw, [actual])
+    except ValueError as exc:
+        raise ProfilePending('profile_policy_incompatible') from exc
+"""
+    validate = '    policy = validate_policy(raw, [actual])\n'
+    if profiles.count(validate) != 1:
+        raise RemoteError("Unsupported profile validation entry point")
+    profiles = profiles.replace(validate, compatibility, 1)
     compile(profiles, "qa_profile_runtime.py", "exec")
     ui_reader = files.get("qa_ui_reader.py", "")
     if hashlib.sha256(ui_reader.encode()).hexdigest() != UI_READER_SHA256:
@@ -190,7 +220,8 @@ def automation_files(ssh, files):
     adapted = reservations[:start] + hook + profile
     compile(adapted, "identity_reservations.py", "exec")
     return {**files, "qa_graphics.py": candidate, "identity_reservations.py": adapted,
-            "script_host.py": worker, "qa_ui_preferences.py": preferences,
+            "script_host.py": worker, "qa_input_ready.py": input_helper,
+            "qa_ui_preferences.py": preferences,
             "qa_host_memory.py": host_vm, "qa_resource_runtime.py": resources,
             "qa_profile_runtime.py": profiles, "qa_ui_reader.py": ui_reader}
 

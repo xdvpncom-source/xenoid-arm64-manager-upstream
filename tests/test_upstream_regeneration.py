@@ -238,10 +238,12 @@ class NativeTransactionGuardTests(unittest.TestCase):
 
         files = {name: (ROOT / "qa" / name).read_text() for name in
                  ("script_host.py", "script_runtime.py", "qa_graphics.py", "identity_reservations.py", "qa_ui_preferences.py",
-                  "qa_host_memory.py", "qa_resource_runtime.py", "qa_profile_runtime.py", "qa_ui_reader.py")}
+                  "qa_host_memory.py", "qa_resource_runtime.py", "qa_profile_runtime.py", "qa_ui_reader.py", "qa_input_ready.py")}
         ssh = Mock()
         ssh.root.return_value = SimpleNamespace(stdout=json.dumps(profile).encode(), code=0)
-        staged = panel.automation_files(ssh, files)
+        module = SimpleNamespace(**runpy.run_path(str(ROOT / "control/upstream_input.py")))
+        with patch.dict(sys.modules, {"upstream_input": module}):
+            staged = panel.automation_files(ssh, files)
         graphics = ModuleType("qa_graphics")
         graphics.__file__ = "qa_graphics.py"
         exec(compile(staged["qa_graphics.py"], "qa_graphics.py", "exec"), graphics.__dict__)

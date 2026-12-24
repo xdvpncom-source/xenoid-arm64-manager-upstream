@@ -133,9 +133,9 @@ class ReadinessInstallTests(unittest.TestCase):
         (self.root/'jobs.py').write_text(
             'class Jobs:\n' + bridge.OPERATE + '        pass\n' + bridge.APKMETHOD +
             '        self._transfer_apk(ssh, host["id"], {device_id: current[device_id] for device_id in eligible}, parameters, log)\n' +
-            bridge.TRANSFER + '        if True:\n' + bridge.OLD)
+            bridge.TRANSFER + '        if True:\n' + bridge.BINDING + bridge.OLD)
         (self.root/'qa_graphics.py').write_bytes((ROOT/'qa/qa_graphics.py').read_bytes())
-        (self.root/'preview_remote.py').write_text('def main():\n' + bridge.WORKERS + '\n        pass\n')
+        (self.root/'preview_remote.py').write_text('def main():\n    ' + bridge.BOUNDS + '\n        raise ValueError\n' + bridge.WORKERS + '\n        pass\n')
         (self.root/'preview_capture.py').write_text(bridge.EDGE + '\n    pass\n')
 
     def snapshot(self):
