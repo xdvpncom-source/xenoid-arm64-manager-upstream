@@ -288,6 +288,36 @@ def vpn_snapshot(dump, uid):
     ipv4, ipv6 = _vpn_route_families(line[link.end():], link[1])
     return int(handle[1]), link[1], ipv4, ipv6, "VALIDATED" in capabilities
 
+
+MAX_FOCUS_RETRIES = 2
+TRANSIENT_FOCUS_ERRORS = {
+    "Native ownership wait exceeded its configured timeout": "ownership_wait",
+    "Native ownership verification exceeded its configured timeout": "ownership_check",
+    "ADB command deadline expired before sending": "adb_before_send",
+    "Device command queue is full": "queue_full",
+    "error: device offline": "adb_offline",
+}
+
+
+class FocusReadFailed(Exception):
+    """Stop without passing device output into the panel."""
+
+
+def focus_failure_reason(error):
+    # The host broker serializes these exceptions as a RuntimeError string.
+    # No raw runtime errors, device IDs or window contents enter QA events.
+    if isinstance(error, TimeoutError):
+        return "request_timeout"
+    message = str(error)
+    if message == "The assigned Android runtime changed during this iteration":
+        return "runtime_changed"
+    if message in ("Device script is stopping", "The registered Android container is stopped"):
+        return "stopped"
+    if re.fullmatch(r"ADB shell timed out after \d+(?:\.\d+)?(?:e[+-]?\d+)?s", message):
+        return "adb_timeout"
+    return TRANSIENT_FOCUS_ERRORS.get(message, "unclassified")
+
+
 class DebugBuildRequired(RuntimeError):
     """Stop when the installed package is no longer the pinned debug build."""
 
@@ -340,7 +370,7 @@ class DebugVpnCheck:
         if not self.permission_logged:
             cycle.log("Android VPN permission confirmed by AppOps for the debug build")
             self.permission_logged = True
-        focus = cycle.device.adb(CRASH_FOCUS_COMMAND, timeout=6)
+        focus = cycle.read_focus("route")
         if license_in_focus(focus):
             raise PlayLicenseRequired()
         # A null foreground during an activity transition is not evidence that
@@ -478,7 +508,7 @@ def recover_anr(cycle, deadline):
     check, device = cycle.check, cycle.device
 
     def focus():
-        return _anr_focus(device.adb(CRASH_FOCUS_COMMAND, timeout=6))
+        return _anr_focus(cycle.read_focus("anr"))
 
     token = focus()
     if (not token or cycle.package != DEBUG_PACKAGE or time.monotonic() + 8 >= deadline
@@ -502,7 +532,7 @@ def recover_anr(cycle, deadline):
         return False
     check.previous = cycle.retry_observation = None
     check.next_read = float("-inf")
-    current = device.adb(CRASH_FOCUS_COMMAND, timeout=6)
+    current = cycle.read_focus("anr")
     if _anr_focus(current) != token:
         # Resume observation only on a clean return to the assigned foreground.
         live = [s.strip() for s in current.splitlines() if s.strip().startswith("mCurrentFocus=")]
@@ -703,6 +733,8 @@ class Cycle:
     def __init__(self, device):
         self.device = device
         self.deadline = 0
+        self.focus_retries = 0
+        self.focus_retry_pending = False
         self.package = device.app_package()
         self.user = "current"
         self.last_action = float("-inf")
@@ -733,8 +765,40 @@ class Cycle:
             self.log("Foreground: " + kind)
             self.last_screen = kind
 
+    def read_focus(self, stage):
+        """Retry only this read-only WM query, never the action it was guarding."""
+        # Keep the short normal poll. Give the next independent poll more time
+        # when ownership verification or ADB consumed the previous budget.
+        limit = 10 if self.focus_retry_pending else 6
+        started = time.monotonic()
+        try:
+            focus = self.device.adb(CRASH_FOCUS_COMMAND, timeout=limit)
+        except (RuntimeError, TimeoutError) as exc:
+            reason = focus_failure_reason(exc)
+            elapsed = time.monotonic() - started
+            self.log(f"Focus read failed stage={stage} reason={reason} seconds={elapsed:.3f} limit={limit}")
+            transient = reason in TRANSIENT_FOCUS_ERRORS.values() or reason in ("request_timeout", "adb_timeout")
+            if not transient or self.focus_retries >= MAX_FOCUS_RETRIES:
+                raise FocusReadFailed() from None
+            delay = 1 + self.focus_retries
+            if time.monotonic() + delay + 10 >= self.deadline:
+                raise FocusReadFailed() from None
+            self.focus_retries += 1
+            self.focus_retry_pending = True
+            self.retry_observation = self.check.previous = None
+            self.check.next_read = float("-inf")
+            self.log(f"Focus observation retry {self.focus_retries} of {MAX_FOCUS_RETRIES}")
+            time.sleep(delay)
+            # Unwind all nested window, consent and VPN checks. Only the next
+            # top-level poll may decide whether any new action is appropriate.
+            raise ResumeObservation() from None
+        if self.focus_retry_pending:
+            self.focus_retry_pending = False
+            self.log(f"Focus read recovered stage={stage} seconds={time.monotonic()-started:.3f}")
+        return focus
+
     def check_target_crash(self):
-        focus = self.device.adb(CRASH_FOCUS_COMMAND, timeout=6)
+        focus = self.read_focus("guard")
         if license_in_focus(focus):
             raise PlayLicenseRequired()
         if any(s in normalized(focus) for s in CRASH_FOCUS_HINTS):
@@ -1072,7 +1136,7 @@ class Cycle:
         return None
 
     def has_focus(self, key, component):
-        focus = self.device.adb(CRASH_FOCUS_COMMAND, timeout=6)
+        focus = self.read_focus("confirm")
         if license_in_focus(focus):
             raise PlayLicenseRequired()
         now = [v.strip().partition("=")[2].strip() for v in focus.splitlines()
@@ -1299,7 +1363,7 @@ class Cycle:
             return True
         fresh = self.observe()
         if self.optional_sheet(fresh) == key and time.monotonic() + 2 < deadline:
-            focus = self.device.adb(CRASH_FOCUS_COMMAND, timeout=6)
+            focus = self.read_focus("sheet")
             windows = [v.strip().partition("=")[2].strip() for v in focus.splitlines()
                        if v.strip().startswith("mCurrentFocus=")]
             if windows == ["Window{" + key[1] + " u0 " + MAIN + "}"]:
@@ -1335,7 +1399,7 @@ class Cycle:
             return
         if self.optional_notice(self.observe()) != key:
             return
-        focus = self.device.adb(CRASH_FOCUS_COMMAND, timeout=6)
+        focus = self.read_focus("notice")
         windows = [v.strip().partition("=")[2].strip() for v in focus.splitlines()
                    if v.strip().startswith("mCurrentFocus=")]
         if windows != ["Window{" + key[1] + " u0 " + key[0] + "}"]:
@@ -1438,9 +1502,11 @@ class Cycle:
     def reopen(self, deadline):
         """Keep the original budgets and invalidate all process-specific state."""
         count, declined = self.connect_count, self.privacy_sent
+        retries = self.focus_retries
         self.__init__(self.device)
         self.deadline = deadline
         self.reopened = True
+        self.focus_retries = retries
         self.connect_count = count
         self.privacy_sent = declined
         self.device.configure_run(package=self.package)
@@ -1617,6 +1683,9 @@ def main():
         device.configure_run(package=None, verify_apk=True)
         device.log("QA app deadline armed for 360s")
         Cycle(device).run(deadline)
+    except FocusReadFailed:
+        device.log("QA attempt failed: active window read could not be verified")
+        raise SystemExit(75) from None
     except PlayLicenseRequired:
         device.log("QA blocked: Google Play license check requires attention")
         raise SystemExit(78) from None
