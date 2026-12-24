@@ -401,12 +401,25 @@ def _converge(guest, current, deadline, identity):
 
         phase = guard_resume()
         google = error == 'google_services_runtime_not_ready' and phase == 'camera_converged'
-        _check(google or error in _TRANSPORT_ERRORS, _control_failure(result))
-        if attempt:
-            time.sleep(3)
-        _ensure_transport(guest, guard=guard_resume, renew=True, started_at=started_at)
-        # Require a fresh live image proof now that ADB has returned.
-        _guard_journal(guest, executor, plan, boot)
+        if error in ('rootd_unavailable', 'rootd_deploy_failed', 'component_deploy_failed'):
+            # Native bootstrap's rootd attempts share one 30s budget. Under
+            # load it can expire while ADB and the daemon are already up.
+            # ADB can also drop during the deployment of verified components.
+            # Re-enter the native step, never deploy a component ourselves.
+            allowed = ('live_resolved',) if error == 'component_deploy_failed' else (
+                'live_resolved', 'components_deployed')
+            _check(phase in allowed, _control_failure(result))
+            time.sleep(5 * (attempt + 1))
+            _check(guard_resume() == phase, 'unconfirmed_recovery')
+            _ensure_transport(guest, guard=guard_resume, started_at=started_at)
+            _check(_guard_journal(guest, executor, plan, boot) == phase, 'unconfirmed_recovery')
+        else:
+            _check(google or error in _TRANSPORT_ERRORS, _control_failure(result))
+            if attempt:
+                time.sleep(3)
+            _ensure_transport(guest, guard=guard_resume, renew=True, started_at=started_at)
+            # Require a fresh live image proof now that ADB has returned.
+            _guard_journal(guest, executor, plan, boot)
         if google:
             # The stock gate itself needs working ADB. Use the same boot's
             # history adapter and only resume after the full gate passes.

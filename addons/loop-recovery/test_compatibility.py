@@ -222,13 +222,13 @@ class PanelCompatibility(unittest.TestCase):
         in_place = compat.IN_PLACE_START_DEPENDENCIES
         self.assertEqual(in_place, {**previous, 'official_start_readiness.py':
                                    current['official_start_readiness.py']})
-        releases = (current, in_place, third, second, previous)
+        releases = (current, in_place, compat.FIRST_RECOVERY_DEPENDENCIES, third, second, previous)
         for pins in releases:
             self.assertEqual(run(pins)['dependencies'], {'qa_ui_reader.py': self.original_reader, **pins})
             for name in pins:
                 with self.subTest(name=name), self.assertRaisesRegex(RuntimeError, 'dependency_changed'):
                     run({**pins, name: "0" * 64})
-        for old in (in_place, third, second, previous):
+        for old in releases[1:]:
             for name in old:
                 mixed = {**current, name: old[name]}
                 if mixed not in releases:

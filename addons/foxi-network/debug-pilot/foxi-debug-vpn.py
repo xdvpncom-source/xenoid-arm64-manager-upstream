@@ -324,6 +324,18 @@ def focus_failure_reason(error):
     return TRANSIENT_FOCUS_ERRORS.get(message, "unclassified")
 
 
+def overlay_input_reason(error):
+    """Keep broker diagnostics out of panel events, including device identifiers."""
+    message = str(error)
+    if message.startswith("Xenoid input tap was not confirmed: "):
+        return "tap_unconfirmed"
+    if message == "Native touch mapping timed out before injection":
+        return "mapping_timeout_before_input"
+    if message == "Native touch deadline expired before injection":
+        return "deadline_before_input"
+    return focus_failure_reason(error)
+
+
 class DebugBuildRequired(RuntimeError):
     """Stop when the installed package is no longer the pinned debug build."""
 
@@ -755,6 +767,7 @@ class Cycle:
         self.reopened = False
         self.dismissed_sheets = set()
         self.back_sent = {}
+        self.overlay_rechecks = 0
         self.overlay_notes = set()
         self.hint = None
         self.pending_return = None
@@ -1188,7 +1201,90 @@ class Cycle:
                if v.strip().startswith("mCurrentFocus=")]
         return now == ["Window{" + key + " u0 " + component + "}"]
 
-    def send_overlay_input(self, point=None):
+    def transition_target(self, w):
+        """Recognize only a verified replacement foreground, never another overlay."""
+        if not w or self.vpn_return_focus(w) != (0, 0):
+            return None
+        proof = w["focus_observation"]
+        if proof.get("active_application_windows") != 1 or proof["elapsed_seconds"] > 5:
+            return None
+        roots = [r for r in w.get("windows", ()) if r.get("window_type") == "TYPE_APPLICATION"
+                 and (r.get("window_active") or r.get("window_focused"))]
+        if (len(roots) != 1 or roots[0].get("root_package") != w["package"]
+                or roots[0].get("root_node_present_in_XML") is not True
+                or roots[0].get("window_active") is not True or roots[0].get("window_focused") is not True
+                or roots[0].get("display_id") != 0 or type(roots[0].get("window_id")) is not int):
+            return None
+        if not self.notify_handled and self.optional_notice(w):
+            kind = "notification"
+        elif (w["package"] == self.package and w["component"] == MAIN
+              and not self.optional_sheet(w)
+              and not any("webview" in n.get("class_name", "").lower() for n in w.get("controls", ()))):
+            kind = "home"
+        elif (w["package"] == VPN_PACKAGE and self.sent and self.vpn_consent_focus is None
+              and self.vpn_prompt(w, phase="interruption")):
+            kind = "vpn"
+        else:
+            return None
+        return kind, w["component"], proof["token"], tuple(proof.get("geometry") or ())
+
+    def observe_interruption(self, old_token, deadline):
+        """Read only. A changed foreground never implies that input succeeded."""
+        if (not self.vpn_setup or not old_token or self.overlay_rechecks
+                or time.monotonic() + 10 >= deadline):
+            return False
+        self.overlay_rechecks += 1
+        self.last_action = time.monotonic()
+        self.retry_observation = self.check.previous = self.pending_return = None
+        self.check.next_read = float("-inf")
+        # A notification request can become visible several seconds after
+        # the broker has stopped waiting for the touch acknowledgement.
+        # Read only during this interval and never dispatch an old offer.
+        until = min(deadline - 5, self.last_action + 30)
+        if DebugVpnCheck(self).identity != self.check.identity:
+            raise DebugBuildRequired("Application identity changed")
+        while time.monotonic() < until:
+            window = self.observe()
+            target = self.transition_target(window)
+            if target:
+                break
+            if window:
+                marker = self.close_marker(window)
+                if not marker or marker[0] != old_token:
+                    return False
+            time.sleep(min(POLL_SECONDS, max(0, until - time.monotonic())))
+        else:
+            return False
+        if target[2] == old_token or time.monotonic() >= until:
+            return False
+        kind, component, token, _ = target
+        if kind == "vpn":
+            activities = self.check._shell("dumpsys", "activity", "-a", "activities")
+            if not vpn_request_matches(activities, self.package, self.check.identity[1], 0, 0):
+                return False
+        if self.device.app_package() != self.package or self.check._identity() != self.check.identity:
+            raise DebugBuildRequired("Application identity changed")
+        fresh = self.observe()
+        if self.transition_target(fresh) != target:
+            return False
+        # read_focus can unwind into a fresh cycle on a transient error. At
+        # this point a failed read must instead leave the round unconfirmed.
+        started = time.monotonic()
+        focus = self.device.adb(CRASH_FOCUS_COMMAND, timeout=6)
+        if license_in_focus(focus):
+            raise PlayLicenseRequired()
+        now = time.monotonic()
+        windows = [v.strip().partition("=")[2].strip() for v in focus.splitlines()
+                   if v.strip().startswith("mCurrentFocus=")]
+        if (windows != ["Window{" + token + " u0 " + component + "}"]
+                or any(s in normalized(focus) for s in CRASH_FOCUS_HINTS)
+                or now - started + fresh["focus_observation"]["elapsed_seconds"] > 5
+                or now >= deadline):
+            return False
+        self.log("Overlay interruption verified foreground=" + kind + ", resuming observation")
+        return True
+
+    def send_overlay_input(self, point=None, *, old_token=None, deadline=None):
         # If the broker lost the reply, delivery is unknown. Never retry input.
         try:
             if point is None:
@@ -1197,7 +1293,14 @@ class Cycle:
                 self.device.tap(*point)
         except (RuntimeError, TimeoutError) as exc:
             kind = "back" if point is None else "tap"
-            self.log(f"Overlay input unconfirmed method={kind} reason={focus_failure_reason(exc)}")
+            reason = overlay_input_reason(exc)
+            self.log(f"Overlay input unconfirmed method={kind} reason={reason}")
+            if (reason in {"tap_unconfirmed", "mapping_timeout_before_input", "deadline_before_input",
+                           "request_timeout", "adb_timeout"}
+                    and deadline is not None and self.observe_interruption(old_token, deadline)):
+                # The next top-level poll must independently authorize every
+                # action. The prior navigation offer remains consumed.
+                raise ResumeObservation() from None
             raise
 
     def dismiss_overlay(self, w, deadline):
@@ -1277,7 +1380,7 @@ class Cycle:
         method = "Android Back"
         if current:
             method = "Native Close"
-        self.send_overlay_input(current[1] if current else None)
+        self.send_overlay_input(current[1] if current else None, old_token=marker[0], deadline=deadline)
         self.last_action = time.monotonic()
         self.pending_return = first
         self.log(f"{method} requested at {elapsed:.2f}s, acknowledged at {self.last_action-first:.2f}s after Close")
@@ -1308,7 +1411,7 @@ class Cycle:
         if elapsed > 9.65 or time.monotonic() >= deadline:
             return
         self.back_sent[marker[0]].append((key,))
-        self.send_overlay_input()
+        self.send_overlay_input(old_token=marker[0], deadline=deadline)
         self.last_action = time.monotonic()
         self.log(f"Android Back requested at {elapsed:.2f}s, acknowledged at {self.last_action-first:.2f}s after Close")
 
@@ -1557,11 +1660,12 @@ class Cycle:
     def reopen(self, deadline):
         """Keep the original budgets and invalidate all process-specific state."""
         count, declined = self.connect_count, self.privacy_sent
-        retries = self.focus_retries
+        retries, rechecks = self.focus_retries, self.overlay_rechecks
         self.__init__(self.device)
         self.deadline = deadline
         self.reopened = True
         self.focus_retries = retries
+        self.overlay_rechecks = rechecks
         self.connect_count = count
         self.privacy_sent = declined
         self.device.configure_run(package=self.package)

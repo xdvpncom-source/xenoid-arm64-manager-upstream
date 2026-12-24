@@ -121,6 +121,97 @@ class Recovery(unittest.TestCase):
         reboot(self.guest)
         self.assertEqual(self.executor.run.call_count, 3)
 
+    def test_rootd_unavailable_resumes_only_the_pending_control_step(self):
+        self.interrupted('rootd_unavailable')
+        with patch('time.sleep') as wait:
+            reboot(self.guest)
+        wait.assert_called_once_with(5)
+        self.assertEqual(self.executor.run.call_count, 3)
+        self.assertEqual(self.executor.run.call_args_list[-1], self.executor.run.call_args_list[-2])
+        self.manager.adb_disconnect.assert_not_called()
+        self.manager.adb_wait.assert_not_called()
+        self.manager.start_owned_container.assert_called_once()
+        self.manager.quiesce_owned_container.assert_called_once()
+        self.manager.daemon_client.return_value.health.assert_called_once()
+
+    def test_native_deploy_can_settle_after_a_slow_boot(self):
+        self.interrupted('rootd_deploy_failed')
+        with patch('time.sleep') as wait:
+            reboot(self.guest)
+        wait.assert_called_once_with(5)
+        self.assertEqual(self.executor.run.call_count, 3)
+        self.manager.quiesce_owned_container.assert_called_once()
+        self.manager.start_owned_container.assert_called_once()
+
+    def test_control_retry_restores_an_offline_transport_only_on_this_guest(self):
+        self.interrupted('rootd_unavailable')
+        self.manager.adb.side_effect = [ready, offline, ready]
+        self.manager.adb_disconnect.return_value = dict(ok=True)
+        self.manager.adb_connect.return_value = dict(ok=True)
+        with patch('time.sleep'):
+            reboot(self.guest)
+        self.manager.adb_disconnect.assert_called_once()
+        self.manager.adb_connect.assert_called_once()
+        self.manager.quiesce_owned_container.assert_called_once()
+        self.assertEqual(self.executor.run.call_count, 3)
+
+    def test_native_component_retry_must_precede_component_checkpoint(self):
+        self.interrupted('component_deploy_failed')
+        with patch('time.sleep'):
+            reboot(self.guest)
+        self.assertEqual(self.executor.run.call_count, 3)
+        self.manager.adb_disconnect.assert_not_called()
+        self.manager.quiesce_owned_container.assert_called_once()
+
+    def test_never_replay_completed_component_deployment(self):
+        self.interrupted('component_deploy_failed', 'components_deployed')
+        with self.assertRaisesRegex(RuntimeError, '^control_unavailable_component_deploy_failed$'):
+            reboot(self.guest)
+        self.assertEqual(self.executor.run.call_count, 2)
+
+    def test_rootd_bootstrap_retry_is_bounded_even_if_unavailability_persists(self):
+        self.interrupted('rootd_unavailable', 'components_deployed')
+        error = dict(ok=False, error='rootd_unavailable')
+        self.executor.run.side_effect = [
+            self.case.preview, error, dict(error, resumed=True), dict(error, resumed=True)]
+        self.executor.journal.exists.side_effect = [False, True, True]
+        with self.assertRaisesRegex(RuntimeError, '^control_unavailable_rootd_unavailable$'):
+            reboot(self.guest)
+        self.assertEqual(self.executor.run.call_count, 4)
+        self.manager.start_owned_container.assert_called_once()
+        self.case.tun.assert_not_called()
+
+    def test_rootd_authentication_and_ownership_errors_do_not_retry(self):
+        self.guest.guard()
+        for error in ('rootd_auth_failed', 'rootd_resource_conflict', 'daemon_token_unavailable',
+                      'rootd_authentication_failed', 'legacy_token_state_invalid'):
+            with self.subTest(error=error):
+                self.interrupted(error)
+                self.executor.run.reset_mock()
+                with self.assertRaisesRegex(RuntimeError, '^control_unavailable_' + error + '$'):
+                    reboot.__globals__['_converge'](self.guest, self.case.current, float('inf'), None)
+                self.assertEqual(self.executor.run.call_count, 2)
+
+    def test_rootd_error_after_control_is_not_a_bootstrap_retry(self):
+        self.interrupted('rootd_unavailable', 'camera_converged')
+        with self.assertRaisesRegex(RuntimeError, '^control_unavailable_rootd_unavailable$'):
+            reboot(self.guest)
+        self.assertEqual(self.executor.run.call_count, 2)
+
+    def test_replaced_start_during_rootd_retry_never_resumes(self):
+        self.interrupted('rootd_unavailable')
+        with patch('time.sleep', side_effect=lambda _: self.case.current['State'].update(StartedAt='newer')):
+            with self.assertRaisesRegex(RuntimeError, 'container_changed'):
+                reboot(self.guest)
+        self.assertEqual(self.executor.run.call_count, 2)
+
+    def test_rootd_retry_cannot_adopt_another_checkpoint(self):
+        journal = self.interrupted('rootd_unavailable')
+        self.executor.journal.load.side_effect = [journal, dict(journal, phase='camera_converged')]
+        with self.assertRaisesRegex(RuntimeError, 'unconfirmed_recovery'):
+            reboot(self.guest)
+        self.assertEqual(self.executor.run.call_count, 2)
+
     def test_changed_journal_or_seed_operation_is_not_resumed(self):
         self.interrupted('daemon_unreachable', 'graphics_ready')['seedContainerId'] = '2' * 64
         with self.assertRaisesRegex(RuntimeError, 'unconfirmed_recovery'):
