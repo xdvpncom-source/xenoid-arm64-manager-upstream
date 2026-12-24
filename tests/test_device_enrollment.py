@@ -104,6 +104,24 @@ class EnrollmentTests(unittest.TestCase):
             warm(self.jobs, 13, ssh, params, self.log, cache=cache)
         ssh.root.assert_called_once()
 
+    def test_reused_number_is_scoped_to_a_verified_different_instance(self):
+        def row(index):
+            d = device(index)
+            tag = hashlib.sha256(b"xenoid-instance/v1\0" + d["instance_id"].encode()).hexdigest()[:12]
+            return dict(d, id=2, resource_tag=tag)
+
+        old, fresh = row(1), row(2)
+        prior = dict(old, host_id=13, device_id=2, apk_id=7, install_job_id=21)
+        self.storage.installed_apk_binding.return_value = prior
+        self.assertEqual(self.enroll(existing={2}, after=[fresh]), [])
+        self.assertEqual(self.enroll(after=[old]), [])
+        self.assertEqual(self.enroll(after=[dict(fresh, resource_tag="0"*12)]), [])
+        self.assertEqual(self.enroll(after=[fresh]), [2])
+        params = self.jobs._install_apk.call_args.args[3]
+        self.assertEqual(params["retired_bindings"], {2: prior})
+        self.assertEqual(params["identities"][13][2]["instance_id"], fresh["instance_id"])
+        self.assertFalse(params["allow_recovery"])
+
     def test_explicit_new_device_excludes_old_and_unrequested(self):
         old = set(range(1, 74))
         after = [device(i) for i in range(1, 76)]

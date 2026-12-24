@@ -47,7 +47,8 @@ OLD = '''                    proof, verified = install_apk_with_readback(
 '''
 NEW = '''                    if parameters.get("enrollment_only"):
                         expected = parameters["identities"][host_id][device_id]
-                        if (not official_runtime or previous is not None or not expected.get("container_id")
+                        prior = parameters.get("retired_bindings", {}).get(device_id)
+                        if (not official_runtime or previous != prior or not expected.get("container_id")
                                 or expected["container_id"] != identity.get("container_id")):
                             raise RemoteError("Android runtime or APK binding changed before enrollment")
                     import upstream_panel

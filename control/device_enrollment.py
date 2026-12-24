@@ -120,6 +120,22 @@ def _debug_apk(storage, log):
     return apk["id"], path
 
 
+def _retired(binding, host_id, number, device):
+    """A deleted Android instance can leave its install history on a numeric slot."""
+    if (not device or binding.get("host_id") != host_id or binding.get("device_id") != number
+            or type(binding.get("install_job_id")) is not int):
+        return False
+    for row in (binding, device):
+        uid = row.get("instance_id")
+        if not isinstance(uid, str) or not re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", uid):
+            return False
+        tag = hashlib.sha256(b"xenoid-instance/v1\0" + uid.encode("ascii")).hexdigest()[:12]
+        if row.get("resource_tag") != tag:
+            return False
+    return (device["instance_id"] != binding["instance_id"]
+            and device["resource_tag"] != binding["resource_tag"])
+
+
 def enroll_created(jobs, host, ssh, ids, existing, devices, log, *, enabled=False):
     """Run once under the create/install host lock, never from an inventory hook.
 
@@ -142,15 +158,18 @@ def enroll_created(jobs, host, ssh, ids, existing, devices, log, *, enabled=Fals
     state = jobs.storage.directory / f"debug-enrollment-{host_id}.json"
     previous = _pending(state)
     pending = previous.copy()
-    identities = {}
+    identities, retired = {}, {}
     for number in sorted(set(ids)):
         slot = str(number)
         if number in existing and slot not in pending:
             continue
-        if jobs.storage.installed_apk_binding(host_id, number) is not None:
-            pending.pop(slot, None)
-            continue
         device = current.get(number)
+        prior = jobs.storage.installed_apk_binding(host_id, number)
+        if prior is not None:
+            if not _retired(prior, host_id, number, device):
+                pending.pop(slot, None)
+                continue
+            retired[number] = prior
         if not device or not scripts._eligible_runtime(device):
             if number in existing:
                 continue  # Never start a stopped device to complete a prior job.
@@ -161,7 +180,8 @@ def enroll_created(jobs, host, ssh, ids, existing, devices, log, *, enabled=Fals
         fingerprint = hashlib.sha256(key.encode()).hexdigest()
         if slot in pending and pending[slot] != fingerprint:
             del pending[slot]
-            continue
+            if number in existing:
+                continue
         pending[slot] = fingerprint
         identities[number] = {key: device[key] for key in ("instance_id", "resource_tag", "container_id")}
     if previous != pending:
@@ -176,6 +196,10 @@ def enroll_created(jobs, host, ssh, ids, existing, devices, log, *, enabled=Fals
     selected = list(identities)
     parameters = {"apk_id": apk_id, "source": path, "sha256": DEBUG_APK_SHA256,
                   "identities": {host_id: identities}, "allow_recovery": False, "enrollment_only": True}
+    if retired:
+        # The transfer and the transactional binding write both compare this
+        # snapshot. Do not remove historical rows or touch the former APK.
+        parameters["retired_bindings"] = {n: retired[n] for n in selected if n in retired}
     # The panel installer confirms the receipt and installed bytes, persists the
     # binding, then refreshes inventory for the normal deduplicated startup path.
     log.write(f"Enrolling {len(selected)} new Android device(s) with Foxi Debug 45.\n", force=True)
