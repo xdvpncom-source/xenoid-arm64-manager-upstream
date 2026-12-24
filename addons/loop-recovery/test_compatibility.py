@@ -199,6 +199,29 @@ class PanelCompatibility(unittest.TestCase):
                 self.assertEqual([entry.args[0].name for entry in read.call_args_list],
                                  ["device_scripts.py", "qa_ui_reader.py", *dependency])
 
+    def test_manual_start_must_match_one_complete_release(self):
+        key = compat.OFFICIAL_START_API
+        current = compat.OFFICIAL_START_DEPENDENCIES
+        previous = compat.PREVIOUS_START_DEPENDENCIES
+        changed = [name for name in current if current[name] != previous[name]]
+        self.assertGreater(len(changed), 1)
+        self.assertEqual(set(current), set(previous))
+
+        def run(pins):
+            digests = [key, self.original_reader, *(pins[name] for name in current)]
+            mocks = [Mock(hexdigest=Mock(return_value=pin)) for pin in digests]
+            with patch.object(compat, "_read", return_value=b"fixture"), \
+                    patch.object(compat, "TRUSTED_PANEL_APIS", self.original_api_variants), \
+                    patch.object(compat, "READER", self.original_reader), \
+                    patch.object(compat.hashlib, "sha256", side_effect=mocks):
+                return self.validate()
+
+        for pins in (current, previous):
+            self.assertEqual(run(pins)['dependencies'], {'qa_ui_reader.py': self.original_reader, **pins})
+        for name in changed:
+            with self.subTest(name=name), self.assertRaisesRegex(RuntimeError, 'dependency_changed'):
+                run({**current, name: previous[name]})
+
     def test_native_owner_api_does_not_admit_changed_start_module_or_nearby_api(self):
         for controller, helper, reason in ((compat.NATIVE_OWNER_API, "0" * 64, "dependency_changed"),
                                            ("0" * 64, compat.START_MODULE, "panel_changed")):

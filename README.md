@@ -1,5 +1,11 @@
 # Xenoid ARM64 Manager · Android 15
 
+## نسخهٔ ۱٫۰٫۲
+
+بستهٔ `xenoid-manager-v1.0.2.tar.gz` شامل نصب‌کنندهٔ پنل و همان بیلد ARM64 منتشرشده در `xenoid-arm64-0a76ed9.tar.xz` است. برای نصب از بستهٔ اول استفاده کنید. فایل دوم برای دریافت جداگانهٔ خروجی‌های بیلد است. پیش از استخراج، هر دو فایل و `SHA256SUMS-xenoid-v1.0.2.txt` را در یک پوشه بگذارید و `sha256sum -c SHA256SUMS-xenoid-v1.0.2.txt` را اجرا کنید.
+
+پنل‌های دارای افزونهٔ سازگار استارت دستی در این نسخه، راه‌اندازی کامل اندروید و بررسی ورودی، اتصال ADB، مجوزها و سرویس کنترل را دریافت می‌کنند. نصب APK از پنل، نصب محلی است. ارتقای کنترلر، فایل‌های میزبان‌های قبلی یا برنامه‌های نصب‌شدهٔ آن‌ها را جایگزین نمی‌کند.
+
 این نسخه رابط مدیریت Fleet را به [کد رسمی Xenoid](https://github.com/Umiade/xenoid/tree/0a76ed95c3555cce945873b9591fba7e3ea2eb36) متصل می‌کند. نسخهٔ پایه برای بازتولید بیلد روی همین کامیت ثابت است. بستهٔ سازگاری بازسازی با فهرست دقیق فایل‌ها و SHA-256 روی این پایه اعمال می‌شود. نصب‌کننده تغییرات خارج از این فهرست را رد می‌کند. تصویر پایهٔ ARM64 با digest مشخص دریافت و قبل از بالا آمدن کنترل می‌شود.
 
 بستهٔ سازگاری، فراخوانی‌های مشترک OpenGL را از کتابخانهٔ مشخص GLES2 و وابستگی EGL آن می‌گیرد تا پرس‌وجوی بدون context در برنامه‌های Flutter وارد مسیر GLES1 نشود. در تصویر API35، محافظ حافظه پیش از اجرای init قرار می‌گیرد و نسخهٔ اصلی فایل همراه با مشخصات مالکیت در تصویر نگهداری می‌شود. هر دو فایل داخل خروجی واقعی تصویر بررسی می‌شوند. ارتقای نصب قبلی فقط از نسخه‌های دقیق و شناخته‌شدهٔ همین بسته پذیرفته می‌شود. بازسازی تصویر و راه‌اندازی عادی Xenoid، حجم داده و برنامه‌های نصب‌شدهٔ دستگاه را حفظ می‌کند.
@@ -10,20 +16,24 @@
 
 ## شروع با پنل فعلی
 
-بستهٔ این تغییرات را با `python3 -IB control/install_upstream_panel.py --release-archive xenoid-manager-regeneration-compat.tar.gz` از همین سورس بسازید. محتوای فایل را در یک پوشهٔ خالی استخراج کنید. از داخل همان پوشه یا ریشهٔ یک clone کامل اجرا کنید. فایل install.sh به فایل‌های کنار خود احتیاج دارد.
+بستهٔ این تغییرات را با `python3 -IB control/install_upstream_panel.py --release-archive xenoid-manager-v1.0.2.tar.gz` از همین سورس بسازید. محتوای فایل را در یک پوشهٔ خالی استخراج کنید. از داخل همان پوشه یا ریشهٔ یک clone کامل اجرا کنید. فایل install.sh به فایل‌های کنار خود احتیاج دارد.
 
 روی ماشین کنترل، از نسخهٔ فعلی پنل پشتیبان بگیرید و ابتدا سازگاری را بسنجید. برای نصب یا بازگردانی، کارهای فعال پنل را تمام کنید.
 
 ```bash
 sudo -H bash install.sh --controller --check
 sudo -H bash install.sh --controller
+sudo systemctl restart xenoid-fleet-control.service
 sudo systemctl restart xenoid-fleet-panel.service
 ```
+
+در پنل‌هایی که سرویس کنترل جداگانه ندارند، دستور مربوط به `xenoid-fleet-control.service` را کنار بگذارید. اگر از افزونهٔ بازیابی استفاده می‌کنید، پیش از ازسرگیری کارها، طبق [راهنمای افزونه](addons/loop-recovery/README.md) نسخهٔ همراه همین بسته را با `sudo -H bash addons/loop-recovery/install.sh` نصب کنید. نصب‌کنندهٔ افزونه، تطابق فایل‌های پنل و سرویس را بررسی می‌کند. نصب عادی کنترلر این سرویس اختیاری را فعال نمی‌کند.
 
 این افزونه به یک نصب موجود از Fleet Panel با فایل‌های سازگار jobs.py، device_scripts.py، qa_graphics.py، preview_remote.py و preview_capture.py نیاز دارد. مسیر پیش‌فرض `/opt/xenoid-fleet-panel/current` است. در صورت تفاوت از `--controller-root /absolute/path` استفاده کنید. در صورت ناسازگاری ساختار فایل‌ها، نصب متوقف می‌شود. برای بازگرداندن تغییرات پنل این دو دستور را اجرا کنید.
 
 ```bash
 sudo -H bash install.sh --controller --rollback
+sudo systemctl restart xenoid-fleet-control.service
 sudo systemctl restart xenoid-fleet-panel.service
 ```
 
@@ -164,11 +174,11 @@ sudo -H bash install.sh --install-only --accept-android-licenses --panel-prebuil
 
 روی یک نمونهٔ جداگانهٔ ARM64، راه‌اندازی Android 15، کنترل ورودی، نصب برنامهٔ آزمایشی، خواندن وضعیت، doctor عادی، تنظیم انیمیشن و گرفتن تصویر واقعی بررسی شده‌اند. آزمون گستردهٔ بالادستی کامل نشده و چند آزمون توسعه روی میزبان مرجع خطا داشتند. آزمون هم‌زمان چند دستگاه و نصب از صفر روی دومین میزبان مستقل انجام نشده است. نصب و بازگردانی افزونه روی نسخهٔ کپی‌شدهٔ فایل‌های کنترلر بررسی شده است.
 
-برای توسعه، مخزن را با تاریخچهٔ کامل دریافت کنید. آزمون‌های سازگاری قدیمی فایل‌های ثابت نسخهٔ قبلی را از تاریخچه می‌خوانند. پوشه‌های addons، nativebundle، qa و patches سابقهٔ سازگاری با نسخهٔ قبلی را نگه می‌دارند و وارد بستهٔ نصب رسمی نمی‌شوند.
+برای توسعه، مخزن را با تاریخچهٔ کامل دریافت کنید. آزمون‌های سازگاری قدیمی فایل‌های ثابت نسخهٔ قبلی را از تاریخچه می‌خوانند. بستهٔ نصب فقط فایل‌های تعیین‌شده در `control/install_upstream_panel.py` را دارد. این فهرست شامل دو فایل افزونهٔ استارت، وصلهٔ سازگاری و افزونهٔ اختیاری بازیابی است.
 
 ```bash
 python3 -B -m unittest discover -s tests
 python3 -B tests/verify_release.py
 python3 -B tests/verify_release.py --legacy
-bash install-controller.sh --release-archive /tmp/xenoid-manager-v1.0.1.tar.gz
+bash install-controller.sh --release-archive /tmp/xenoid-manager-v1.0.2.tar.gz
 ```

@@ -23,13 +23,19 @@ HOST = BOOT + ('control/build_seed.py', 'install.sh', 'install-toolchain.sh', 'p
         'scripts/upstream-compatibility.py', 'patches/regeneration-compat.json',
         'patches/regeneration-compat.patch',
         'control/android_tun.py', 'control/android_webview.py', 'control/upstream_lifecycle.py', 'xenoid-fleet')
+# The optional recovery companion is controller-only. Keep the payload explicit
+# so local files in the add-on directory can never enter a public release.
+RECOVERY = tuple('addons/loop-recovery/' + name for name in (
+    'README.md', 'SHA256SUMS', 'install.sh', 'controller.py', 'compatibility.py',
+    'host.py', 'orphan_app.py', 'play.py', 'sleep_token.py',
+    'xenoid-qa-recovery.service', 'xenoid-qa-recovery.timer'))
 RELEASE = HOST + tuple('control/' + x for x in HELPERS if x != 'build_seed.py') + ('install-controller.sh', 'control/install_upstream_panel.py',
                   'control/upstream_panel.py', 'control/upstream_worker.py',
                   'control/apk_upload_progress.py', 'control/apk_progress/upload.js',
                   'control/apk_progress/upload.css',
                   'control/official_start.py', 'addons/start-readiness/controller.py',
                   'addons/start-readiness/device.py',
-                  'control/upstream_regeneration.py', 'README.md', 'LICENSE')
+                  'control/upstream_regeneration.py', 'README.md', 'LICENSE') + RECOVERY
 ORIGINAL = ('jobs.py', 'preview_remote.py', 'device_scripts.py')
 ADDED = ('upstream_panel.py', 'official-host.tar.gz', 'upstream_worker.py', 'upstream_regeneration.py')
 PREVIOUS_ADDED = ('upstream_panel.py', 'official-host.tar.gz', 'upstream_worker.py')
@@ -90,13 +96,26 @@ def read(path):
     return path.read_bytes()
 
 
+class _RegularEntry(tarfile.TarInfo):
+    """Use the same regular-file USTAR header on Python 3.8 and newer."""
+
+    def tobuf(self, *args, **kwargs):
+        block = super().tobuf(*args, **kwargs)
+        # Python 3.8 writes octal zeroes in both unused device fields.
+        # Newer Python leaves those 16 bytes empty. Match the latter layout.
+        if self.isreg() and block[329:345] == b'0000000\0' * 2:
+            block = block[:148] + b' ' * 8 + block[156:329] + bytes(16) + block[345:]
+            block = block[:148] + b'%06o\0 ' % sum(block[:512]) + block[156:]
+        return block
+
+
 def archive(files=HOST):
     raw = io.BytesIO()
-    with gzip.GzipFile(fileobj=raw, mode='wb', mtime=0) as compressed:
-        with tarfile.open(fileobj=compressed, mode='w') as package:
+    with gzip.GzipFile(fileobj=raw, mode='wb', mtime=0, compresslevel=9) as compressed:
+        with tarfile.open(fileobj=compressed, mode='w', format=tarfile.USTAR_FORMAT) as package:
             for name in files:
                 data = read(ROOT/name)
-                info = tarfile.TarInfo(name)
+                info = _RegularEntry(name)
                 info.size = len(data)
                 info.mode = 0o755 if name.endswith(('.sh', '.py')) or name == 'xenoid-fleet' else 0o644
                 package.addfile(info, io.BytesIO(data))

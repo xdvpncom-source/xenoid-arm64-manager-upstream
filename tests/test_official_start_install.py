@@ -59,6 +59,48 @@ class ReadinessPackageTests(unittest.TestCase):
         self.assertEqual(dependencies[bridge.READINESS_FILE],
                          hashlib.sha256(bridge.official_readiness()).hexdigest())
 
+    def test_recovery_pins_the_host_and_helpers_from_the_same_release(self):
+        recovery = runpy.run_path(str(ROOT / 'addons/loop-recovery/compatibility.py'))
+        pins = recovery['OFFICIAL_START_DEPENDENCIES']
+        files = {'official-host.tar.gz': bridge.archive(), HELPER: bridge.official_readiness()}
+        for name in ('upstream_panel.py', 'upstream_worker.py', 'upstream_regeneration.py',
+                     *bridge.HELPERS):
+            files[name] = (ROOT / 'control' / name).read_bytes()
+        self.assertEqual(set(files), set(pins) - {'jobs.py'})
+        for name, raw in files.items():
+            with self.subTest(file=name):
+                self.assertEqual(hashlib.sha256(raw).hexdigest(), pins[name])
+
+    def test_release_contains_one_complete_controller_only_recovery_companion(self):
+        prefix = 'addons/loop-recovery/'
+        self.assertTrue(set(bridge.HOST).isdisjoint(bridge.RECOVERY))
+        with tarfile.open(fileobj=io.BytesIO(bridge.archive(bridge.RELEASE)), mode='r:gz') as package:
+            names = [name for name in package.getnames() if name.startswith(prefix)]
+            sums = package.extractfile(prefix + 'SHA256SUMS').read().decode().splitlines()
+            expected = {prefix + 'README.md', prefix + 'SHA256SUMS'}
+            for line in sums:
+                digest, filename = line.split()
+                path = prefix + filename
+                expected.add(path)
+                self.assertEqual(hashlib.sha256(package.extractfile(path).read()).hexdigest(), digest)
+            self.assertCountEqual(names, expected)
+            self.assertIn(prefix + 'compatibility.py', expected)
+            self.assertIn(prefix + 'install.sh', expected)
+
+    def test_standalone_package_rebuilds_identical_host_bytes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with tarfile.open(fileobj=io.BytesIO(bridge.archive(bridge.RELEASE)), mode='r:gz') as archive:
+                self.assertEqual(archive.getnames(), list(bridge.RELEASE))
+                for member in archive:
+                    self.assertTrue(member.isfile())
+                    target = root/member.name
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(archive.extractfile(member).read())
+            builder = runpy.run_path(str(root/'control/install_upstream_panel.py'))
+            self.assertEqual(builder['archive'](), bridge.archive())
+            self.assertEqual(builder['archive'](builder['RELEASE']), bridge.archive(bridge.RELEASE))
+
     def test_standalone_release_rebuilds_and_verifies_the_pinned_module(self):
         dependencies = {'control/official_start.py', 'addons/start-readiness/controller.py',
                         'addons/start-readiness/device.py'}
