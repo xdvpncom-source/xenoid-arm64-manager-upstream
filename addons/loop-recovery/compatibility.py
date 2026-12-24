@@ -24,7 +24,21 @@ READER = "e88c59ad3555aaadb28c061e2eb8d486c3ba3a4d5a108a3a4842eb5dba07354e"
 START_MODULE = "a5feb661b794d0610b1d9b38730e71e22f1a1cccea621ab1a7fed773ec2a516e"
 # The full controller pin covers its import names and call sites. Every extra
 # immutable module it imports must also match its reviewed generated content.
+# Manual Start on the official bridge with the verified prebuilt host bundle.
+OFFICIAL_START_API = "67f5f83af39bed59f21f856d8fb9d1d8afd4767efa7b61165ae33962b265099d"
+OFFICIAL_START_DEPENDENCIES = {
+    "jobs.py": "ebdec4db5ef21962b8070ac82564300257f0ca2575230a4d3c74e53216fdde25",
+    "upstream_panel.py": "fd208279ff888de7e7938a6125792b2c553f4fca596f555d367d3d6747131894",
+    "upstream_worker.py": "9d71f7a980f5ac9fd9a9d209e5416e2d30837c56296e379d1343c2eb69c6c830",
+    "official-host.tar.gz": "15dcedb3ef00652badf10e03a4365f4f83a9a5b97b09234c9d89979bb809adc4",
+    "upstream_regeneration.py": "238bcc7bce788c1d0ae9a97eda51b89032af378660f20802e1e51715742bf318",
+    "first_boot.py": "c97567494053c4e6af560a274642d1879e3823306fef28360218f60bca41f3bf",
+    "device_enrollment.py": "d792747da67a95922f79f3a365de5c7e63004664e37134f3024392a0aeafcbc3",
+    "build_seed.py": "6a112a27deb2edecfad4723502e95a78c47f73a5f09ed02b371c2bf2e5790f76",
+    "official_start_readiness.py": "27e3fb70f7afc891119efa9b5217aa19f7b80f0739f25e5aac54f739445b9bbc",
+}
 TRUSTED_PANEL_APIS = {
+    OFFICIAL_START_API: OFFICIAL_START_DEPENDENCIES,
     BASE_API: {},
     START_API: {"panel_start_readiness_" + START_MODULE + ".py": START_MODULE},
     NATIVE_OWNER_API: {"panel_start_readiness_" + START_MODULE + ".py": START_MODULE},

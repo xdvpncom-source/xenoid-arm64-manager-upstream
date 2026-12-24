@@ -1,5 +1,6 @@
 """Install the official host bridge on an existing Fleet controller, offline."""
 import argparse
+import ast
 import fcntl
 import gzip
 import hashlib
@@ -26,12 +27,17 @@ RELEASE = HOST + tuple('control/' + x for x in HELPERS if x != 'build_seed.py') 
                   'control/upstream_panel.py', 'control/upstream_worker.py',
                   'control/apk_upload_progress.py', 'control/apk_progress/upload.js',
                   'control/apk_progress/upload.css',
+                  'control/official_start.py', 'addons/start-readiness/controller.py',
+                  'addons/start-readiness/device.py',
                   'control/upstream_regeneration.py', 'README.md', 'LICENSE')
 ORIGINAL = ('jobs.py', 'preview_remote.py', 'device_scripts.py')
 ADDED = ('upstream_panel.py', 'official-host.tar.gz', 'upstream_worker.py', 'upstream_regeneration.py')
 PREVIOUS_ADDED = ('upstream_panel.py', 'official-host.tar.gz', 'upstream_worker.py')
 BRIDGE_ADDED = ADDED
 ADDED += HELPERS
+READINESS_SHA256 = 'a5feb661b794d0610b1d9b38730e71e22f1a1cccea621ab1a7fed773ec2a516e'
+READINESS_IMPORT = f'import panel_start_readiness_{READINESS_SHA256} as readiness'
+READINESS_FILE = 'official_start_readiness.py'
 PREPARE = '        result = ssh.root(["python3", "-c", INSTALL], stdin=json.dumps(files).encode(), timeout=35, capture=4096)'
 BACKUP = '.xenoid-upstream-v1'
 GRAPHICS_SHA256 = "311aef17df2d13d20d8a1edb5155b3f1caa6565d7206e6fb0c288cf56d8eaefb"
@@ -102,6 +108,41 @@ def once(source, before, after):
     return source.replace(before, after)
 
 
+def official_readiness() -> bytes:
+    """Keep the pinned manual Start overlay intact except for the reboot adapter and its SSH budget."""
+    addon = ROOT/'addons/start-readiness'
+    controller = read(addon/'controller.py').decode()
+    device = read(addon/'device.py').decode()
+
+    def render(controller, device):
+        return (controller + '\nDEVICE_SOURCE = ' + repr(device) + '\n').encode()
+
+    need(hashlib.sha256(render(controller, device)).hexdigest() == READINESS_SHA256,
+         'Unexpected manual Start readiness sources')
+    start = device.index('    def reboot(self):')
+    end = device.index('    def open_app(self):', start)
+    device = device[:start] + '    def reboot(self):\n        reboot_owned(self)\n\n' + device[end:]
+    adapter = read(ROOT/'control/official_start.py').decode()
+    device = once(device, 'class Android:', adapter.rstrip() + '\n\n\nclass Android:')
+    compile(device, 'official_start_device.py', 'exec')
+    controller = once(controller, 'timeout=360,', 'timeout=900 if request["action"] == "reboot" else 360,')
+    return render(controller, device)
+
+
+def has_manual_start(scripts):
+    prefix = 'panel_start_readiness_'
+    if prefix not in scripts:
+        return False
+    imports = [node for node in ast.walk(ast.parse(scripts, 'device_scripts.py'))
+               if (isinstance(node, ast.Import) and any(alias.name.startswith(prefix) for alias in node.names))
+               or (isinstance(node, ast.ImportFrom) and (node.module or '').startswith(prefix))]
+    if not imports:
+        return False
+    need(len(imports) == 1 and scripts.splitlines()[imports[0].lineno - 1] == READINESS_IMPORT,
+         'Unsupported manual Start readiness import')
+    return True
+
+
 def build(originals, converter):
     need(converter.count(EDGE.encode()) == 1, 'Unexpected thumbnail converter')
     jobs = once(originals['jobs.py'].decode(), OPERATE, OPERATE + ROUTE)
@@ -117,12 +158,17 @@ def build(originals, converter):
     preview = once(originals['preview_remote.py'].decode(), WORKERS, ECO)
     scripts = once(originals['device_scripts.py'].decode(), PREPARE,
                    '        import upstream_panel\n        files = upstream_panel.automation_files(ssh, files)\n' + PREPARE)
+    has_readiness = has_manual_start(scripts)
+    if has_readiness:
+        scripts = once(scripts, READINESS_IMPORT, 'import official_start_readiness as readiness')
     files = {'jobs.py': jobs.encode(), 'preview_remote.py': preview.encode(), 'device_scripts.py': scripts.encode(),
              'upstream_worker.py': read(ROOT/'control/upstream_worker.py'),
              'upstream_regeneration.py': read(ROOT/'control/upstream_regeneration.py'),
              'upstream_panel.py': read(ROOT/'control/upstream_panel.py'),
              'official-host.tar.gz': archive()}
     files.update({name: read(ROOT/'control'/name) for name in HELPERS})
+    if has_readiness:
+        files[READINESS_FILE] = official_readiness()
     for name in files:
         if name.endswith('.py'):
             compile(files[name], name, 'exec')
@@ -156,6 +202,14 @@ def copy_state(source, target):
     return result
 
 
+def publish(root, files, previous):
+    # Publish dependencies before the controller files that import them.
+    added = ADDED + ((READINESS_FILE,) if READINESS_FILE in files else ())
+    for key in (*added, 'preview_remote.py', 'device_scripts.py', 'jobs.py'):
+        reference = root/(key if key in previous else 'jobs.py')
+        replace(root/key, files[key], reference.stat())
+
+
 def upgrade(root, backup, manifest, files):
     """Keep the verified installed revision recoverable until publication."""
     previous = manifest['after']
@@ -173,9 +227,7 @@ def upgrade(root, backup, manifest, files):
              and all(read(backup/key) == read(saved_backup/key) for key in (*ORIGINAL, 'manifest.json')),
              'Controller changed during upgrade preparation')
         try:
-            for key in (*ADDED, 'preview_remote.py', 'device_scripts.py', 'jobs.py'):
-                reference = root/(key if key in previous else 'jobs.py')
-                replace(root/key, files[key], reference.stat())
+            publish(root, files, previous)
             updated = {**manifest, 'after': digests(files)}
             replace(backup/'manifest.json', json.dumps(updated).encode(), (backup/'manifest.json').stat())
         except BaseException:
@@ -196,14 +248,17 @@ def apply(root, *, check=False, rollback=False):
     installed = backup.exists()
     converter = read(root/'preview_capture.py')
     old = {key: read((backup if installed else root)/key) for key in ORIGINAL}
+    managed_added = set()
     if installed:
         manifest = json.loads(read(backup/'manifest.json'))
         need(digests(old) == manifest['before'], 'Backup content changed')
         after = manifest['after']
-        allowed = tuple(set(ORIGINAL + variant) for variant in (
-            PREVIOUS_ADDED, BRIDGE_ADDED, PREVIOUS_ADDED + HELPERS, ADDED))
+        variants = (PREVIOUS_ADDED, BRIDGE_ADDED, PREVIOUS_ADDED + HELPERS, ADDED)
+        if READINESS_IMPORT.encode() in old['device_scripts.py'].splitlines():
+            variants += (ADDED + (READINESS_FILE,),)
+        allowed = tuple(set(ORIGINAL + variant) for variant in variants)
         need(set(after) in allowed, 'Invalid backup manifest')
-        managed_added = tuple(key for key in after if key not in ORIGINAL)
+        managed_added = after.keys() - ORIGINAL
         for key in after:
             path = root/key
             if key in managed_added and not path.exists() and not path.is_symlink():
@@ -222,15 +277,13 @@ def apply(root, *, check=False, rollback=False):
                     (backup/key).unlink()
                 backup.rmdir()
             return 'Restored controller files'
-        for key in set(ADDED) - set(managed_added):
-            need(not os.path.lexists(root/key), 'An unmanaged file already exists at ' + key)
     else:
         need(not rollback, 'No controller backup exists')
-        for key in ADDED:
-            need(not os.path.lexists(root/key), 'An unmanaged file already exists at ' + key)
     need(hashlib.sha256(read(root/'qa_graphics.py')).hexdigest() == GRAPHICS_SHA256,
          'Unsupported graphics helper. Check the Fleet controller version before installing')
     files = build(old, converter)
+    for key in files.keys() - ORIGINAL - managed_added:
+        need(not os.path.lexists(root/key), 'An unmanaged file already exists at ' + key)
     if installed:
         if digests(files) == after:
             return 'Verified existing bridge'
@@ -249,9 +302,7 @@ def apply(root, *, check=False, rollback=False):
         need(all(read(root/key) == old[key] for key in ORIGINAL), 'Controller was updated concurrently')
         stage.rename(backup)
     try:
-        for key in (*ADDED, 'preview_remote.py', 'device_scripts.py', 'jobs.py'):
-            ref = root/(key if key in ORIGINAL else 'jobs.py')
-            replace(root/key, files[key], ref.stat())
+        publish(root, files, ORIGINAL)
     except BaseException:
         apply(root, rollback=True)
         raise
