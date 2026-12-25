@@ -37,7 +37,10 @@ class ReadinessPackageTests(unittest.TestCase):
         adapter = (ROOT/'control/official_start.py').read_text().rstrip()
         self.assertIn(adapter + '\n\n\nclass Android:', device)
         stripped = device.replace(adapter + '\n\n\n', '')
-        self.assertEqual(stripped.split('    def reboot(self):')[0], DEVICE.split('    def reboot(self):')[0])
+        prefix = DEVICE.split('    def reboot(self):')[0].replace(
+            '        if guest.protected():\n            return "protected_before"',
+            '        if _start_foreground(guest):\n            return "protected_before"')
+        self.assertEqual(stripped.split('    def reboot(self):')[0], prefix)
         self.assertEqual(stripped.split('    def open_app(self):')[1], DEVICE.split('    def open_app(self):')[1])
         source['reboot_owned'] = Mock()
         guest = object()

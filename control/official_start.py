@@ -102,12 +102,33 @@ def _input_count(guest):
     return len(present)
 
 
+def _input_fault(guest):
+    count = _input_count(guest)
+    if count != 0:
+        return count == 1
+    # With no exposed event node to check, prove the pinned HAL still
+    # owns both uinput handles. A failed ls is not an empty directory.
+    prop = 'init.svc_debug_pid.vendor.inputflinger-hal'
+    pid = guest.android('getprop', prop)
+    if not re.fullmatch('[1-9][0-9]{0,8}', pid):
+        return False
+    path = '/proc/' + pid
+    return (guest.android('service', 'check', 'package') == 'Service package: not found'
+            and guest.android('service', 'check', 'activity') == 'Service activity: not found'
+            and guest.android('readlink', path + '/exe') == '/system/bin/xenoid-input'
+            and guest.android('sha256sum', path + '/exe').split() ==
+            ['ffff4a68fec0602617a1d9f9da04764c717a9f488376e67cb73474e999f6ce66', path + '/exe']
+            and all(guest.android('readlink', path + '/fd/' + fd) == '/dev/uinput'
+                    for fd in ('3', '4'))
+            and guest.android('getprop', prop) == pid)
+
+
 def _stalled_input(guest, exits):
     service = 'vendor.inputflinger-hal'
     if (guest.android('getprop', 'init.svc.zygote') != 'restarting'
             or guest.android('getprop', 'init.svc.' + service) != 'running'
             or guest.android('stat', '-c', '%t:%T', '/dev/uinput') != 'a:df'
-            or _input_count(guest) != 1):
+            or not _input_fault(guest)):
         return False
     # Keep only PIDs. A single exit during early init is not a boot loop.
     # netd can emit more than 4,000 lines between two zygote deaths. Collect
@@ -121,10 +142,10 @@ def _stalled_input(guest, exits):
     return (guest.android('getprop', 'sys.boot_completed') in ('', '0')
             and guest.android('getprop', 'init.svc.zygote') == 'restarting'
             and guest.android('getprop', 'init.svc.' + service) == 'running'
-            and _input_count(guest) == 1)
+            and _input_fault(guest))
 
 
-def _booted(guest, *, repair_input=False):
+def _booted(guest, *, repair_input=False, prior_boot=None):
     restarted = False
     exits = set()
     deadline = time.monotonic() + (175 if repair_input else 100)
@@ -137,6 +158,9 @@ def _booted(guest, *, repair_input=False):
                     and _stalled_input(guest, exits)):
                 # init creates a fresh pair. Never create or bind evdev nodes ourselves.
                 guest.guard()
+                if prior_boot is not None:
+                    _leased_record(guest.manager, guest.cid, boot=prior_boot)
+                    guest.guard()
                 restarted = True
                 guest.android('setprop', 'ctl.restart', 'vendor.inputflinger-hal')
                 guest.guard()
@@ -156,6 +180,99 @@ def _booted(guest, *, repair_input=False):
             guest.guard()
         time.sleep(2)
     raise RuntimeError('boot_not_ready')
+
+
+def _start_foreground(guest):
+    """Let an interrupted init finish before asking Android about its windows."""
+    guest.start_deadline = time.monotonic() + 1260
+    guest.guard()
+    if guest.android('getprop', 'sys.boot_completed') in ('', '0'):
+        _prerequisites()
+        current, _ = _leased_record(guest.manager, guest.cid)
+        _check(current['State']['Pid'] == guest.pid, 'container_changed')
+        guest.guard()
+        boot = current['Image'], guest.pid, current['State']['StartedAt']
+        _booted(guest, repair_input=True, prior_boot=boot)
+        _leased_record(guest.manager, guest.cid, boot=boot)
+    # During launcher handoff there can briefly be no focused window.
+    # Never infer a clear foreground from missing or malformed evidence.
+    for delay in (0, 1, 2, 4):
+        if delay:
+            time.sleep(delay)
+        guest.guard()
+        try:
+            return guest.protected()
+        except RuntimeError as exc:
+            if str(exc) != 'unknown_foreground' or delay == 4:
+                raise
+
+
+def _scope_high(scope, hard):
+    fields = 'ActiveState,LoadState,Transient,ControlGroup,MemoryMax,MemoryHigh'
+    result = subprocess.run(['systemctl', 'show', '-p', fields, scope],
+                            timeout=8, capture_output=True, text=True)
+    _check(not result.returncode, 'memory_scope_unavailable')
+    props = dict(line.split('=', 1) for line in result.stdout.splitlines() if '=' in line)
+    high = props.pop('MemoryHigh', '')
+    _check(props == dict(ActiveState='active', LoadState='loaded', Transient='yes',
+                         ControlGroup='/system.slice/' + scope, MemoryMax=str(hard))
+           and (high == 'infinity' or high.isdecimal()), 'memory_scope_changed')
+    return 'max' if high == 'infinity' else high
+
+
+def _memory_headroom(guest, current, *, proc=Path('/proc'), groups=Path('/sys/fs/cgroup')):
+    """Begin reclaim before the hard limit on the small Android profile.
+
+    The Docker hard limit is part of the upstream lease. Only tune the
+    verified v2 scope for this boot and preserve stricter local policies.
+    """
+    mib = 1024 * 1024
+    hard = 2048 * mib
+    if (current.get('HostConfig') or {}).get('Memory') != hard:
+        return
+    cid, pid = guest.cid, guest.pid
+    _check(re.fullmatch('[a-f0-9]{64}', cid) and current['Id'] == cid
+           and current['State']['Pid'] == pid and type(pid) is int and pid > 1, 'container_changed')
+    if not (groups / 'cgroup.controllers').is_file():
+        return
+    membership = proc / str(pid) / 'cgroup'
+    scope = 'docker-' + cid + '.scope'
+    expected = '0::/system.slice/' + scope
+    if membership.read_text().strip() != expected:
+        # A cgroupfs or custom systemd parent is outside this policy.
+        return
+    guest.guard()
+    directory = groups / 'system.slice' / scope
+    fd = os.open(directory, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        def value(name):
+            with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)) as stream:
+                return stream.read().strip()
+
+        _check(value('memory.max') == str(hard), 'memory_limit_changed')
+        high = value('memory.high')
+        _check(high == 'max' or high.isdecimal(), 'memory_scope_changed')
+        target = 1728 * mib
+        configured = _scope_high(scope, hard)
+        if any(v != 'max' and int(v) < target for v in (configured, high)):
+            return
+        if high == configured == str(target):
+            return
+        guest.guard()
+        _check(membership.read_text().strip() == expected and value('memory.high') == high
+               and value('memory.max') == str(hard) and _scope_high(scope, hard) == configured,
+               'memory_scope_changed')
+        # A direct cgroup write is lost on the worker's systemd daemon-reload.
+        # Keep the transient unit and the actual kernel threshold in sync.
+        command = ['systemctl', 'set-property', '--runtime', scope, 'MemoryHigh=' + str(target)]
+        result = subprocess.run(command, timeout=15, capture_output=True)
+        _check(not result.returncode and _scope_high(scope, hard) == str(target)
+               and value('memory.high') == str(target) and value('memory.max') == str(hard)
+               and membership.read_text().strip() == expected,
+               'memory_headroom_unconfirmed')
+        guest.guard()
+    finally:
+        os.close(fd)
 
 
 def _boot_records(payload, records, started_at):
@@ -257,25 +374,44 @@ _TRANSPORT_ERRORS = {
 }
 
 
-def _ensure_transport(guest, *, guard=None, renew=False, started_at=None):
-    """ADB can report 'device' on a stale connection to the previous boot."""
+_FORWARD_CONFLICTS = {'daemon_forward_conflict', 'daemon_forward_table_invalid',
+                      'daemon_transport_owner_changed'}
+
+
+def _check_forward_owner(result):
+    for code in (result.get('code'), result.get('error')):
+        if code in _FORWARD_CONFLICTS:
+            raise RuntimeError('transport_unavailable_' + code)
+
+
+def _adb_ok(result):
+    # Ownership and authorization failures must not trigger a disconnect or a retry.
+    for reply in (result, result.get('last') or {}):
+        _check_forward_owner(reply)
+        error = reply.get('code') or reply.get('error')
+        _check(error != 'resource_conflict', 'transport_unavailable_owner')
+        _check(error != 'adb not found', 'transport_unavailable_adb_missing')
+        _check(error != 'adb_authorization_failed'
+               and 'unauthorized' not in (reply.get('stderr') or '').lower(),
+               'transport_unavailable_authorization')
+        # Native adb_wait names a boot timeout, while adb() can report a
+        # subprocess timeout. An unrelated error is not proof of a late link.
+        _check(not error or error in _TRANSPORT_ERRORS or error == 'timeout waiting for Android boot'
+               or 'timed out' in str(error), 'transport_unavailable_command')
+    return result.get('ok') is True
+
+
+def _shell_ready(manager):
+    result = manager.adb(['shell', 'getprop', 'sys.boot_completed'], timeout=5)
+    return _adb_ok(result) and (result.get('stdout') or '').strip() == '1'
+
+
+def _connect_shell(guest, check_runtime, renew):
+    """Return the exhausted stage only for transient failures on a booted guest."""
     m = guest.manager
-    guard = guard or guest.guard
-
-    def ready():
-        result = m.adb(['shell', 'getprop', 'sys.boot_completed'], timeout=5)
-        return result.get('ok') is True and (result.get('stdout') or '').strip() == '1'
-
-    def check_runtime():
-        guard()
-        if started_at is not None:
-            current, _ = m._owned_container_record(timeout=5)
-            _check(current and current['Id'] == guest.cid and current['State']['Running'] is True
-                   and current['State']['Pid'] == guest.pid and current['State']['StartedAt'] == started_at,
-                   'container_changed')
 
     check_runtime()
-    connected = ready()
+    connected = _shell_ready(m)
     if not connected:
         _check(guest.android('getprop', 'sys.boot_completed') == '1', 'boot_not_ready')
         check_runtime()
@@ -288,27 +424,27 @@ def _ensure_transport(guest, *, guard=None, renew=False, started_at=None):
             error = (result.get('stderr') or '').strip()
             _check(target and result.get('returncode') == 1 and
                    error in (f"error: no such device '{target}'",
-                             f"error: device '{target}' not found"), 'transport_unavailable')
+                             f"error: device '{target}' not found"), 'transport_unavailable_disconnect')
             check_runtime()
             listed = m.adb(['devices'], timeout=5)
             _check(listed.get('ok') is True and (listed.get('stdout') or '').strip()
-                   == 'List of devices attached', 'transport_unavailable')
+                   == 'List of devices attached', 'transport_unavailable_listing')
             check_runtime()
         for delay in (0, 2, 4):
             if delay:
                 time.sleep(delay)
                 check_runtime()
-            if m.adb_connect().get('ok') is True:
+            if _adb_ok(m.adb_connect()):
                 break
         else:
-            raise RuntimeError('transport_unavailable')
+            return 'connect'
     if renew:
         for _ in range(2):
-            guard()
-            if m.adb_wait(timeout_sec=45).get('ok') is True:
+            check_runtime()
+            if _adb_ok(m.adb_wait(timeout_sec=45)):
                 break
         else:
-            raise RuntimeError('transport_unavailable')
+            return 'wait'
     elif not connected:
         # ADB can return zero when the TCP connection was actually refused.
         # Keep the twelve probes, but do not spend them all on a dead link.
@@ -316,28 +452,76 @@ def _ensure_transport(guest, *, guard=None, renew=False, started_at=None):
             time.sleep(1)
             if probe in (4, 8):
                 check_runtime()
-                m.adb_connect()
-            if ready():
+                _adb_ok(m.adb_connect())
+            if _shell_ready(m):
                 break
         else:
-            raise RuntimeError('transport_unavailable')
-    # A healthy shell does not prove that the leased daemon forward survived
-    # the reconnect. The native method verifies an existing mapping and uses
-    # --no-rebind to create a missing one, rejecting any conflict.
-    for delay in (0, 2, 4):
-        if delay:
-            time.sleep(delay)
+            return 'shell'
+    return None
+
+
+def _ensure_transport(guest, *, guard=None, renew=False, started_at=None, identity=None, deadline=None):
+    """Prove the shell and leased forward, allowing one late recovery on this boot."""
+    m = guest.manager
+    guard = guard or guest.guard
+    pid = guest.pid if started_at is not None else None
+
+    def check_runtime():
+        guard()
+        if started_at is not None:
+            current, _ = m._owned_container_record(timeout=5)
+            _check(current and current['Id'] == guest.cid and current['State']['Running'] is True
+                   and current['State']['Pid'] == pid and current['State']['StartedAt'] == started_at,
+                   'container_changed')
+
+    def forward():
+        # Native readback rejects conflicts and creates missing mappings with --no-rebind.
         check_runtime()
         params = dict(timeout=15)
         if started_at is not None and 'expected_runtime' in inspect.signature(m.forward_daemon_port).parameters:
-            params['expected_runtime'] = (guest.cid, guest.pid, started_at)
-        forward = m.forward_daemon_port(**params)
+            params['expected_runtime'] = (guest.cid, pid, started_at)
+        result = m.forward_daemon_port(**params)
         check_runtime()
-        if forward.get('ok') is True:
-            return
-        if (forward.get('code') or forward.get('error')) not in _TRANSPORT_ERRORS:
-            break
-    raise RuntimeError('transport_unavailable')
+        _check_forward_owner(result)
+        if result.get('ok') is True:
+            return True
+        _check((result.get('code') or result.get('error')) in _TRANSPORT_ERRORS,
+               'transport_unavailable_forward')
+        return False
+
+    stage = _connect_shell(guest, check_runtime, renew)
+    if stage is None:
+        stage = 'forward'
+        for delay in (0, 2, 4):
+            if delay:
+                time.sleep(delay)
+            if forward():
+                return
+
+    # adbd can come up after the short shell probes, or lose its forward
+    # while the probes succeed. Never replay a shutdown, launch or native
+    # convergence here. Require fresh lease proof on both sides of the wait.
+    _check(started_at and deadline is not None and identity and identity.get('ok') is True
+           and identity.get('containerImageSha256'), 'transport_unavailable_' + stage)
+    boot = identity['containerImageSha256'], pid, started_at
+    _check(time.monotonic() + 120 < deadline, 'start_budget_exhausted')
+    time.sleep(5)
+    check_runtime()
+    _leased_record(m, guest.cid, boot=boot, transport_image=identity)
+    _check(guest.android('getprop', 'sys.boot_completed') == '1', 'boot_not_ready')
+    check_runtime()
+    if renew or not _shell_ready(m):
+        check_runtime()
+        _check(time.monotonic() + 75 < deadline, 'start_budget_exhausted')
+        _check(_adb_ok(m.adb_wait(timeout_sec=45)), 'transport_unavailable_wait')
+        check_runtime()
+        _check(_shell_ready(m), 'transport_unavailable_shell')
+        _leased_record(m, guest.cid, boot=boot, transport_image=identity)
+    _check(time.monotonic() + 20 < deadline, 'start_budget_exhausted')
+    _check(forward(), 'transport_unavailable_forward')
+    _leased_record(m, guest.cid, boot=boot)
+    check_runtime()
+    _check(time.monotonic() < deadline, 'start_budget_exhausted')
 
 
 _IN_PLACE_PHASES = {
@@ -395,7 +579,8 @@ def _converge(guest, current, deadline, identity):
     executor = _executor(m, deadline)
     guest.guard()
     _check(not executor.journal.exists(), 'pending_maintenance')
-    _ensure_transport(guest, started_at=started_at)
+    transport = dict(started_at=started_at, identity=identity, deadline=deadline)
+    _ensure_transport(guest, **transport)
     preview = executor.run(dry_run=True, skip_build=True)
     plan = preview.get('plan') or {}
     _check(preview.get('ok') is True, _control_failure(preview))
@@ -414,10 +599,12 @@ def _converge(guest, current, deadline, identity):
             break
         _check(time.monotonic() + 120 < deadline, 'start_budget_exhausted')
 
-        def guard_resume():
-            return _guard_journal(guest, executor, plan, boot, transport_image=identity)
+        phase = _guard_journal(guest, executor, plan, boot, transport_image=identity)
 
-        phase = guard_resume()
+        def guard_resume():
+            _check(_guard_journal(guest, executor, plan, boot, transport_image=identity) == phase,
+                   'unconfirmed_recovery')
+
         google = error == 'google_services_runtime_not_ready' and phase == 'camera_converged'
         if error in ('rootd_unavailable', 'rootd_deploy_failed', 'component_deploy_failed',
                      'daemon_activity_launch_failed'):
@@ -431,22 +618,21 @@ def _converge(guest, current, deadline, identity):
                 'live_resolved', 'components_deployed')
             _check(phase in allowed, _control_failure(result))
             time.sleep(5 * (attempt + 1))
-            _check(guard_resume() == phase, 'unconfirmed_recovery')
-            _ensure_transport(guest, guard=guard_resume, started_at=started_at)
+            _ensure_transport(guest, guard=guard_resume, **transport)
             _check(_guard_journal(guest, executor, plan, boot) == phase, 'unconfirmed_recovery')
         else:
             _check(google or error in _TRANSPORT_ERRORS, _control_failure(result))
             if attempt:
                 time.sleep(3)
-            _ensure_transport(guest, guard=guard_resume, renew=True, started_at=started_at)
+            _ensure_transport(guest, guard=guard_resume, renew=True, **transport)
             # Require a fresh live image proof now that ADB has returned.
-            _guard_journal(guest, executor, plan, boot)
+            _check(_guard_journal(guest, executor, plan, boot) == phase, 'unconfirmed_recovery')
         if google:
             # The stock gate itself needs working ADB. Use the same boot's
             # history adapter and only resume after the full gate passes.
             _check(executor.manager.google_services_status(require_runtime=True).get('ok') is True,
                    _control_failure(result))
-            _guard_journal(guest, executor, plan, boot)
+            _check(_guard_journal(guest, executor, plan, boot) == phase, 'unconfirmed_recovery')
         result = executor.run(plan=plan, skip_build=True)
         _check(result.get('resumed') is True, 'unconfirmed_recovery')
     _check(result.get('ok') is True and not executor.journal.exists(), _control_failure(result))
@@ -464,7 +650,7 @@ def _converge(guest, current, deadline, identity):
 def reboot_owned(guest):
     """Use a fresh Android init so apexd discovers system packages at boot."""
     m, cid = guest.manager, guest.cid
-    deadline = time.monotonic() + 1260  # Reserve three minutes for readback and SSH.
+    deadline = getattr(guest, 'start_deadline', time.monotonic() + 1260)
     guest.guard()
     ensure = _prerequisites()
     contract, previous, identity = _image_contract(m, cid)
@@ -487,9 +673,10 @@ def reboot_owned(guest):
                     'statfs_fsid_stage_failed', 'statfs_fsid_runtime_not_running',
                     'runtime_boot_timeout', 'boot_ui_defaults_timeout')))):
             break
-        _check((started.get('daemonForward') or {}).get('code') not in (
-            'daemon_forward_conflict', 'daemon_forward_table_invalid', 'daemon_transport_owner_changed'),
-            'transport_unavailable')
+        for reply in (started.get('daemonForward') or {}, started.get('daemonTransport') or {}):
+            _check_forward_owner(reply)
+        if started.get('adbWait'):
+            _adb_ok(started['adbWait'])
         # A late boot and a subsequent offline ADB are separate failures.
         # Finish setup on the original boot. Never issue another shutdown.
         live, _ = m._owned_container_record(timeout=5)
@@ -511,7 +698,8 @@ def reboot_owned(guest):
             _check(callable(defaults) and defaults(cid, timeout=30).get('ok') is True,
                    'boot_ui_defaults_unavailable')
         if transport and error != 'adb_port_failed':
-            _ensure_transport(guest, renew=True, started_at=resumed_at)
+            _ensure_transport(guest, renew=True, started_at=resumed_at, identity=identity,
+                              deadline=deadline - 330)
         guest.guard()
         _check(time.monotonic() + 330 < deadline, 'start_budget_exhausted')
         started = m.start_owned_container(wait=True, **contract)
@@ -544,8 +732,10 @@ def reboot_owned(guest):
     health = m.daemon_client(timeout=12).health(timeout=10)
     if health.get('ok') is not True and (health.get('code') or health.get('error')) in _TRANSPORT_ERRORS:
         _check(time.monotonic() + 120 < deadline, 'start_budget_exhausted')
-        _ensure_transport(guest, renew=True, started_at=current['State']['StartedAt'])
+        _ensure_transport(guest, renew=True, started_at=current['State']['StartedAt'],
+                          identity=identity, deadline=deadline)
         _leased_record(m, cid, boot=(current['Image'], guest.pid, current['State']['StartedAt']))
         health = m.daemon_client(timeout=12).health(timeout=10)
     _check(health.get('ok') is True, 'daemon_unavailable')
     guest.guard()
+    _memory_headroom(guest, current)

@@ -210,7 +210,13 @@ class PanelCompatibility(unittest.TestCase):
         self.assertEqual({name for name in prior if prior[name] != third[name]},
                          {"official_start_readiness.py"})
         changed = {"official-host.tar.gz", "upstream_worker.py", "upstream_panel.py"}
-        for new, old in ((current, prior), (upgraded, compat.IN_PLACE_START_DEPENDENCIES)):
+        capacity = compat.CAPACITY_DEPENDENCIES
+        repaired = compat.IN_PLACE_RECOVERY_DEPENDENCIES
+        for new, old in ((current, capacity), (repaired, upgraded)):
+            self.assertEqual(set(new), set(old))
+            self.assertEqual({name for name in new if new[name] != old[name]},
+                             {"official_start_readiness.py"})
+        for new, old in ((capacity, prior), (upgraded, compat.IN_PLACE_START_DEPENDENCIES)):
             self.assertEqual(set(new), set(old))
             self.assertEqual({name for name in new if new[name] != old[name]}, changed)
         self.assertEqual(set(current) - set(previous), {"upstream_input.py", "apk_uninstall.py"})
@@ -227,8 +233,8 @@ class PanelCompatibility(unittest.TestCase):
 
         in_place = compat.IN_PLACE_START_DEPENDENCIES
         self.assertEqual(in_place, {**previous, 'official_start_readiness.py':
-                                   current['official_start_readiness.py']})
-        releases = (current, upgraded, prior, in_place, compat.SHELL_RETRY_DEPENDENCIES,
+                                   prior['official_start_readiness.py']})
+        releases = (current, repaired, capacity, upgraded, prior, in_place, compat.SHELL_RETRY_DEPENDENCIES,
                     compat.IN_PLACE_SHELL_RETRY_DEPENDENCIES, compat.DEPLOY_RETRY_DEPENDENCIES,
                     compat.IN_PLACE_DEPLOY_RETRY_DEPENDENCIES,
                     compat.FIRST_RECOVERY_DEPENDENCIES, third, second, previous)
@@ -237,7 +243,7 @@ class PanelCompatibility(unittest.TestCase):
             for name in pins:
                 with self.subTest(name=name), self.assertRaisesRegex(RuntimeError, 'dependency_changed'):
                     run({**pins, name: "0" * 64})
-        for new in (current, upgraded):
+        for new in (current, repaired, capacity, upgraded):
             for old in releases:
                 for name in new.keys() & old.keys():
                     mixed = {**new, name: old[name]}

@@ -87,7 +87,7 @@ FIRST_RECOVERY_DEPENDENCIES = {
     **PREVIOUS_START_DEPENDENCIES,
     "official_start_readiness.py": "c0f8669787989082d8020d1af31949bf6311f42d32f79ef2b64797a5995779ce",
 }
-OFFICIAL_START_DEPENDENCIES = {
+CAPACITY_DEPENDENCIES = {
     **PRIOR_START_DEPENDENCIES,
     "official-host.tar.gz": "5d365cd71b17facca6371325174fb74638e124ebb915ee6582317b3536543ebf",
     "upstream_panel.py": "fc4e50430ffa4c05aa46d6ccd5d5fb2ff2f759f7c81c4f64b9999762d914d952",
@@ -98,6 +98,14 @@ IN_PLACE_CAPACITY_DEPENDENCIES = {
     "official-host.tar.gz": "4486e91d7430be8503606338c111f0f81ad3fe127f5f961703ce06ef985b2dcd",
     "upstream_panel.py": "352137cec025876f04ced4a226d9e795b5c85fcc48f35208f9fe81745e814497",
     "upstream_worker.py": "6e16d858e5bbea7fa531c4352fddfe52feb4023d5a71204bc941df3c33974bf3",
+}
+OFFICIAL_START_DEPENDENCIES = {
+    **CAPACITY_DEPENDENCIES,
+    "official_start_readiness.py": "3e12d49c32344f1b63a785f49fc09d44d79d47a74fdd92fab33ea48d4f1c4d9c",
+}
+IN_PLACE_RECOVERY_DEPENDENCIES = {
+    **IN_PLACE_CAPACITY_DEPENDENCIES,
+    "official_start_readiness.py": OFFICIAL_START_DEPENDENCIES["official_start_readiness.py"],
 }
 TRUSTED_PANEL_APIS = {
     OFFICIAL_START_API: OFFICIAL_START_DEPENDENCIES,
@@ -142,7 +150,8 @@ def validate_panel(panel, *, owner=0):
     actual = {"qa_ui_reader.py": reader}
     variants = [TRUSTED_PANEL_APIS[controller]]
     if controller == OFFICIAL_START_API:
-        variants.extend([IN_PLACE_CAPACITY_DEPENDENCIES, PRIOR_START_DEPENDENCIES,
+        variants.extend([IN_PLACE_RECOVERY_DEPENDENCIES, CAPACITY_DEPENDENCIES,
+                         IN_PLACE_CAPACITY_DEPENDENCIES, PRIOR_START_DEPENDENCIES,
                          IN_PLACE_START_DEPENDENCIES, SHELL_RETRY_DEPENDENCIES,
                          IN_PLACE_SHELL_RETRY_DEPENDENCIES, DEPLOY_RETRY_DEPENDENCIES,
                          IN_PLACE_DEPLOY_RETRY_DEPENDENCIES, FIRST_RECOVERY_DEPENDENCIES,

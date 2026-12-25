@@ -136,7 +136,7 @@ def once(source, before, after):
 
 
 def official_readiness() -> bytes:
-    """Keep the pinned manual Start overlay intact except for the reboot adapter and its SSH budget."""
+    """Inject boot readiness and the owned restart on the explicit reboot branch."""
     addon = ROOT/'addons/start-readiness'
     controller = read(addon/'controller.py').decode()
     device = read(addon/'device.py').decode()
@@ -149,6 +149,8 @@ def official_readiness() -> bytes:
     start = device.index('    def reboot(self):')
     end = device.index('    def open_app(self):', start)
     device = device[:start] + '    def reboot(self):\n        reboot_owned(self)\n\n' + device[end:]
+    device = once(device, '        if guest.protected():\n            return "protected_before"',
+                  '        if _start_foreground(guest):\n            return "protected_before"')
     adapter = read(ROOT/'control/official_start.py').decode()
     device = once(device, 'class Android:', adapter.rstrip() + '\n\n\nclass Android:')
     compile(device, 'official_start_device.py', 'exec')
