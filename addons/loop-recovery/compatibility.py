@@ -99,12 +99,20 @@ IN_PLACE_CAPACITY_DEPENDENCIES = {
     "upstream_panel.py": "352137cec025876f04ced4a226d9e795b5c85fcc48f35208f9fe81745e814497",
     "upstream_worker.py": "6e16d858e5bbea7fa531c4352fddfe52feb4023d5a71204bc941df3c33974bf3",
 }
-OFFICIAL_START_DEPENDENCIES = {
+BOOT_RECOVERY_DEPENDENCIES = {
     **CAPACITY_DEPENDENCIES,
     "official_start_readiness.py": "3e12d49c32344f1b63a785f49fc09d44d79d47a74fdd92fab33ea48d4f1c4d9c",
 }
-IN_PLACE_RECOVERY_DEPENDENCIES = {
+IN_PLACE_BOOT_RECOVERY_DEPENDENCIES = {
     **IN_PLACE_CAPACITY_DEPENDENCIES,
+    "official_start_readiness.py": BOOT_RECOVERY_DEPENDENCIES["official_start_readiness.py"],
+}
+OFFICIAL_START_DEPENDENCIES = {
+    **BOOT_RECOVERY_DEPENDENCIES,
+    "official_start_readiness.py": "17c329ea71dbac57acc510a0c6733b13902514030a49f63137625129931317b3",
+}
+IN_PLACE_RECOVERY_DEPENDENCIES = {
+    **IN_PLACE_BOOT_RECOVERY_DEPENDENCIES,
     "official_start_readiness.py": OFFICIAL_START_DEPENDENCIES["official_start_readiness.py"],
 }
 TRUSTED_PANEL_APIS = {
@@ -150,7 +158,8 @@ def validate_panel(panel, *, owner=0):
     actual = {"qa_ui_reader.py": reader}
     variants = [TRUSTED_PANEL_APIS[controller]]
     if controller == OFFICIAL_START_API:
-        variants.extend([IN_PLACE_RECOVERY_DEPENDENCIES, CAPACITY_DEPENDENCIES,
+        variants.extend([IN_PLACE_RECOVERY_DEPENDENCIES, BOOT_RECOVERY_DEPENDENCIES,
+                         IN_PLACE_BOOT_RECOVERY_DEPENDENCIES, CAPACITY_DEPENDENCIES,
                          IN_PLACE_CAPACITY_DEPENDENCIES, PRIOR_START_DEPENDENCIES,
                          IN_PLACE_START_DEPENDENCIES, SHELL_RETRY_DEPENDENCIES,
                          IN_PLACE_SHELL_RETRY_DEPENDENCIES, DEPLOY_RETRY_DEPENDENCIES,

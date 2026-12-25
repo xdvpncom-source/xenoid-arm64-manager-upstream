@@ -29,6 +29,19 @@ class Recovery(unittest.TestCase):
             self.case.preview, dict(ok=False, error=code), dict(ok=True, resumed=True)]
         return journal
 
+    def proxy_interrupted(self):
+        error = 'ipv6_unsupported'
+        self.executor.run.reset_mock()
+        journal = self.interrupted(error, 'camera_converged')
+        # A reused Google binding has no checkpoint between camera and proxy.
+        journal.update(operationId='1' * 32, proxyGeneration=7, proxyQuarantined=True,
+                       liveResolution=dict(componentActions=dict(google='reuse', proxy='reconcile',
+                                                                 protection='reuse')))
+        failure = dict(ok=False, resumed=False, error=error,
+                       diagnostics=[dict(phase='proxy_converged', code=error)])
+        self.executor.run.side_effect = [self.case.preview, failure, dict(ok=True, resumed=True)]
+        return journal, failure
+
     def test_slow_boot_then_stale_adb_resumes_without_second_stop(self):
         case = self.case
         case.starts = [
@@ -321,6 +334,121 @@ class Recovery(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'control_unavailable_google_services_runtime_not_ready'):
             reboot(self.guest)
         self.assertEqual(self.executor.run.call_count, 2)
+
+    def test_proxy_resume_uses_same_executor_and_plan_without_renewing_adb(self):
+        self.proxy_interrupted()
+        reboot(self.guest)
+        self.case.helpers['_executor'].assert_called_once()
+        self.assertEqual(self.executor.run.call_count, 3)
+        self.assertEqual(self.executor.run.call_args_list[1], self.executor.run.call_args_list[2])
+        self.executor.manager.google_services_status.assert_not_called()
+        self.manager.adb_disconnect.assert_not_called()
+        self.manager.adb_connect.assert_not_called()
+        self.manager.adb_wait.assert_not_called()
+        self.manager.forward_daemon_port.assert_called_once_with(timeout=15)
+        self.manager.start_owned_container.assert_called_once()
+        self.manager.quiesce_owned_container.assert_called_once()
+        self.manager.status.assert_called_once()
+        self.case.tun.assert_called_once()
+
+    def test_persistent_proxy_failure_stops_after_one_resume(self):
+        _, failure = self.proxy_interrupted()
+        self.executor.journal.exists.side_effect = [False, True, True]
+        self.executor.run.side_effect = [self.case.preview, failure, dict(failure, resumed=True)]
+        with self.assertRaisesRegex(RuntimeError, '^control_unavailable_proxy_ipv_six$'):
+            reboot(self.guest)
+        self.assertEqual(self.executor.run.call_count, 3)
+        self.manager.start_owned_container.assert_called_once()
+        self.manager.quiesce_owned_container.assert_called_once()
+        self.manager.adb_wait.assert_not_called()
+        self.manager.status.assert_not_called()
+        self.case.tun.assert_not_called()
+
+    def test_proxy_resume_must_confirm_continuation_of_the_existing_run(self):
+        _, failure = self.proxy_interrupted()
+        self.executor.run.side_effect = [self.case.preview, failure, dict(ok=True, resumed=False)]
+        with self.assertRaisesRegex(RuntimeError, '^unconfirmed_recovery$'):
+            reboot(self.guest)
+        self.assertEqual(self.executor.run.call_count, 3)
+        self.manager.status.assert_not_called()
+        self.case.tun.assert_not_called()
+
+    def test_proxy_retry_requires_exact_diagnostic_and_pending_reconciliation(self):
+        self.guest.guard()
+        diagnostic = dict(phase='proxy_converged', code='ipv6_unsupported')
+        for result, checkpoint in (
+                (dict(diagnostics=None), {}),
+                (dict(diagnostics=[diagnostic, diagnostic]), {}),
+                (dict(diagnostics=[dict(diagnostic, phase='accepted')]), {}),
+                (dict(diagnostics=[dict(diagnostic, code='other')]), {}),
+                ({}, dict(phase='google_converged')),
+                ({}, dict(operationId='')),
+                ({}, dict(operationId='   ')),
+                ({}, dict(operationId=1)),
+                ({}, dict(proxyQuarantined=False)),
+                ({}, dict(liveResolution=None)),
+                ({}, dict(liveResolution='invalid')),
+                ({}, dict(liveResolution=dict(componentActions=['invalid']))),
+                ({}, dict(liveResolution=dict(componentActions=dict(google='reconcile', proxy='reconcile')))),
+                ({}, dict(liveResolution=dict(componentActions=dict(google='reuse', proxy='reuse'))))):
+            with self.subTest(result=result, checkpoint=checkpoint):
+                journal, failure = self.proxy_interrupted()
+                failure.update(result)
+                journal.update(checkpoint)
+                with self.assertRaisesRegex(RuntimeError, '^control_unavailable_proxy_ipv_six$'):
+                    reboot.__globals__['_converge'](self.guest, self.case.current, float('inf'), None)
+                self.assertEqual(self.executor.run.call_count, 2)
+        self.manager.status.assert_not_called()
+        self.manager.adb_wait.assert_not_called()
+
+    def test_proxy_resume_rejects_replaced_journal_during_wait(self):
+        self.guest.guard()
+        for change in (dict(operationId='2' * 32), dict(proxyGeneration=8),
+                       dict(planDigest='3' * 64), dict(phase='proxy_converged')):
+            with self.subTest(change=change):
+                journal, _ = self.proxy_interrupted()
+
+                def replace_checkpoint(_):
+                    self.executor.journal.load.return_value = dict(journal, **change)
+
+                with patch('time.sleep', side_effect=replace_checkpoint):
+                    with self.assertRaisesRegex(RuntimeError, '^unconfirmed_recovery$'):
+                        reboot.__globals__['_converge'](self.guest, self.case.current, float('inf'), None)
+                self.assertEqual(self.executor.run.call_count, 2)
+        self.manager.status.assert_not_called()
+
+    def test_proxy_resume_rechecks_remaining_budget_after_wait(self):
+        self.proxy_interrupted()
+        self.guest.start_deadline = 123
+        now = 0
+
+        def advance(seconds):
+            nonlocal now
+            now += seconds
+
+        with patch('time.monotonic', side_effect=lambda: now), patch('time.sleep', side_effect=advance):
+            with self.assertRaisesRegex(RuntimeError, '^start_budget_exhausted$'):
+                reboot(self.guest)
+        self.assertEqual(self.executor.run.call_count, 2)
+        self.case.tun.assert_not_called()
+
+    def test_proxy_resume_requires_same_boot_and_live_lease(self):
+        self.guest.guard()
+        for reason in ('container_changed', 'runtime_mismatch'):
+            with self.subTest(reason=reason):
+                self.proxy_interrupted()
+
+                def change_runtime(_):
+                    if reason == 'container_changed':
+                        self.case.current['State']['StartedAt'] = 'another'
+                    else:
+                        self.manager._container_matches_lease.return_value = False
+
+                with patch('time.sleep', side_effect=change_runtime):
+                    with self.assertRaisesRegex(RuntimeError, reason):
+                        reboot.__globals__['_converge'](self.guest, self.case.current, float('inf'), None)
+                self.assertEqual(self.executor.run.call_count, 2)
+        self.manager.status.assert_not_called()
 
     def test_native_error_text_is_not_included_in_the_panel(self):
         self.interrupted('unexpected message /path?details')

@@ -212,7 +212,10 @@ class PanelCompatibility(unittest.TestCase):
         changed = {"official-host.tar.gz", "upstream_worker.py", "upstream_panel.py"}
         capacity = compat.CAPACITY_DEPENDENCIES
         repaired = compat.IN_PLACE_RECOVERY_DEPENDENCIES
-        for new, old in ((current, capacity), (repaired, upgraded)):
+        boot = compat.BOOT_RECOVERY_DEPENDENCIES
+        boot_in_place = compat.IN_PLACE_BOOT_RECOVERY_DEPENDENCIES
+        for new, old in ((current, boot), (repaired, boot_in_place),
+                         (boot, capacity), (boot_in_place, upgraded)):
             self.assertEqual(set(new), set(old))
             self.assertEqual({name for name in new if new[name] != old[name]},
                              {"official_start_readiness.py"})
@@ -234,7 +237,8 @@ class PanelCompatibility(unittest.TestCase):
         in_place = compat.IN_PLACE_START_DEPENDENCIES
         self.assertEqual(in_place, {**previous, 'official_start_readiness.py':
                                    prior['official_start_readiness.py']})
-        releases = (current, repaired, capacity, upgraded, prior, in_place, compat.SHELL_RETRY_DEPENDENCIES,
+        releases = (current, repaired, boot, boot_in_place, capacity, upgraded, prior, in_place,
+                    compat.SHELL_RETRY_DEPENDENCIES,
                     compat.IN_PLACE_SHELL_RETRY_DEPENDENCIES, compat.DEPLOY_RETRY_DEPENDENCIES,
                     compat.IN_PLACE_DEPLOY_RETRY_DEPENDENCIES,
                     compat.FIRST_RECOVERY_DEPENDENCIES, third, second, previous)
@@ -243,7 +247,7 @@ class PanelCompatibility(unittest.TestCase):
             for name in pins:
                 with self.subTest(name=name), self.assertRaisesRegex(RuntimeError, 'dependency_changed'):
                     run({**pins, name: "0" * 64})
-        for new in (current, repaired, capacity, upgraded):
+        for new in (current, repaired, boot, boot_in_place, capacity, upgraded):
             for old in releases:
                 for name in new.keys() & old.keys():
                     mixed = {**new, name: old[name]}

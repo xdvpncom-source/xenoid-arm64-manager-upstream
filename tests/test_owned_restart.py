@@ -16,6 +16,7 @@ IMAGE = 'sha256:' + 'b' * 64
 INPUT = 'c' * 64
 BOOT_INPUT = 'd' * 64
 STAGE_FAILURE = dict(ok=False, containerId=CID, error='statfs_fsid_stage_failed')
+VERIFY_FAILURE = dict(ok=False, containerId=CID, alreadyRunning=False, error='statfs_fsid_verify_failed')
 RESUMED = dict(ok=True, containerId=CID, alreadyRunning=True)
 SHELL_READY = dict(ok=True, stdout='1\n')
 SHELL_OFFLINE = dict(ok=False, stdout='')
@@ -136,6 +137,88 @@ class OwnedRestartTests(unittest.TestCase):
         first, second = self.manager.start_owned_container.call_args_list
         self.assertEqual(second, first)
         self.tun.assert_called_once()
+
+    def test_verify_failure_rechecks_full_native_contract_on_the_same_boot(self):
+        self.starts = [(self.after, VERIFY_FAILURE), (self.after, RESUMED)]
+        reboot_owned(self.guest)
+        m = self.manager
+        m.quiesce_owned_container.assert_called_once_with(expected_container_id=CID)
+        start = call.start_owned_container(
+            wait=True, expected_container_id=CID, expected_image_id=IMAGE,
+            expected_image_input_sha256=INPUT, expected_image_boot_input_sha256=BOOT_INPUT)
+        calls = [c for c in m.method_calls if c[0] in ('start_owned_container', '_ensure_initial_boot_ui_defaults')]
+        self.assertEqual(calls, [start, call._ensure_initial_boot_ui_defaults(CID, timeout=30), start])
+        self.assertEqual(self.guest.pid, self.after['State']['Pid'])
+        self.executor.run.assert_called_with(plan=self.plan, skip_build=True)
+        self.tun.assert_called_once()
+        m.daemon_client.return_value.health.assert_called_once()
+
+    def test_verify_failure_on_older_native_still_requires_second_native_start(self):
+        del self.manager._ensure_initial_boot_ui_defaults
+        self.starts = [(self.after, VERIFY_FAILURE), (self.after, RESUMED)]
+        reboot_owned(self.guest)
+        first, second = self.manager.start_owned_container.call_args_list
+        self.assertEqual(first, second)
+        self.manager.quiesce_owned_container.assert_called_once()
+        self.tun.assert_called_once()
+
+    def assert_verify_rejected(self, reason, starts=1):
+        with self.assertRaisesRegex(RuntimeError, reason):
+            reboot_owned(self.guest)
+        self.manager.quiesce_owned_container.assert_called_once_with(expected_container_id=CID)
+        self.assertEqual(self.manager.start_owned_container.call_count, starts)
+        self.executor.run.assert_not_called()
+        self.tun.assert_not_called()
+
+    def test_verify_failure_needs_android_ready_before_retry(self):
+        self.starts = [(self.after, VERIFY_FAILURE)]
+        self.replies['cmd', 'package', 'path', '--user', '0', 'com.android.permissioncontroller'] = ''
+        self.assert_verify_rejected('boot_not_ready')
+        self.manager._ensure_initial_boot_ui_defaults.assert_not_called()
+
+    def test_verify_failure_stops_if_initial_ui_defaults_fail(self):
+        self.starts = [(self.after, VERIFY_FAILURE)]
+        self.manager._ensure_initial_boot_ui_defaults.return_value = dict(ok=False)
+        self.assert_verify_rejected('boot_ui_defaults_unavailable')
+
+    def test_verify_failure_does_not_extend_start_budget(self):
+        self.starts = [(self.after, VERIFY_FAILURE)]
+        self.guest.start_deadline = 1330
+        with patch('time.monotonic', return_value=1000):
+            self.assert_verify_rejected('start_budget_exhausted')
+
+    def test_verify_failure_on_old_boot_is_never_retried(self):
+        self.starts = [(self.current, VERIFY_FAILURE)]
+        self.assert_verify_rejected('container_changed')
+        self.manager._ensure_initial_boot_ui_defaults.assert_not_called()
+
+    def test_verify_failure_rechecks_boot_after_waiting_for_ui_defaults(self):
+        def finish_defaults(cid, timeout):
+            self.current['State']['StartedAt'] = 'another-boot'
+            return dict(ok=True)
+
+        self.starts = [(self.after, VERIFY_FAILURE)]
+        self.manager._ensure_initial_boot_ui_defaults.side_effect = finish_defaults
+        self.assert_verify_rejected('container_changed')
+
+    def test_verify_failure_cannot_resume_after_lease_change(self):
+        self.starts = [(self.after, VERIFY_FAILURE)]
+        self.manager._container_matches_lease.side_effect = lambda record, **kwargs: record is not self.after
+        self.assert_verify_rejected('runtime_mismatch')
+
+    def test_verify_retry_rejects_replaced_boot_despite_same_pid(self):
+        replacement = dict(self.after, State=dict(self.after['State'], StartedAt='again'))
+        self.starts = [(self.after, VERIFY_FAILURE), (replacement, RESUMED)]
+        self.assert_verify_rejected('container_changed', starts=2)
+
+    def test_verify_retry_rejects_another_cold_start(self):
+        self.starts = [(self.after, VERIFY_FAILURE), (self.after, dict(RESUMED, alreadyRunning=False))]
+        self.assert_verify_rejected('restart_unconfirmed', starts=2)
+
+    def test_persistent_verify_failure_stops_after_one_native_recheck(self):
+        self.starts = [(self.after, VERIFY_FAILURE), (self.after, dict(VERIFY_FAILURE, alreadyRunning=True))]
+        self.assert_verify_rejected('restart_unconfirmed_statfs_fsid_verify_failed', starts=2)
+        self.manager._ensure_initial_boot_ui_defaults.assert_called_once_with(CID, timeout=30)
 
     def test_offline_after_boot_reattaches_without_stopping_the_device_again(self):
         self.starts = [(self.after, dict(STAGE_FAILURE, error='daemon_transport_timeout')),

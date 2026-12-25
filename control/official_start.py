@@ -565,9 +565,33 @@ def _guard_journal(guest, executor, plan, boot, transport_image=None):
 
 def _control_failure(result):
     error = result.get('error')
+    # Both readiness transports permit alphabetic codes and underscores only.
+    if error == 'ipv6_unsupported':
+        return 'control_unavailable_proxy_ipv_six'
     if isinstance(error, str) and re.fullmatch('[a-z_]{1,40}', error):
         return 'control_unavailable_' + error
     return 'control_unavailable'
+
+
+def _wait_for_proxy(guest, executor, plan, boot, result, deadline):
+    """Wait once for the Android underlay, retaining the native verification."""
+    error = result['error']
+    journal = executor.journal.load() or {}
+    resolution = journal.get('liveResolution')
+    actions = resolution.get('componentActions') if isinstance(resolution, dict) else None
+    _check(result.get('diagnostics') == [{'phase': 'proxy_converged', 'code': error}]
+           and isinstance(actions, dict) and actions.get('google') == 'reuse'
+           and actions.get('proxy') == 'reconcile' and journal.get('proxyQuarantined') is True
+           and isinstance(journal.get('operationId'), str) and journal['operationId'].strip()
+           and journal.get('phase') == 'camera_converged', _control_failure(result))
+    # Pin the complete checkpoint, including operation, proxy generation and
+    # live actions. Neither clear quarantine nor change the guest routes here.
+    checkpoint = json.dumps(journal, sort_keys=True)
+    time.sleep(5)
+    _check(_guard_journal(guest, executor, plan, boot) == 'camera_converged'
+           and json.dumps(executor.journal.load(), sort_keys=True) == checkpoint,
+           'unconfirmed_recovery')
+    _check(time.monotonic() + 120 < deadline, 'start_budget_exhausted')
 
 
 def _converge(guest, current, deadline, identity):
@@ -593,6 +617,7 @@ def _converge(guest, current, deadline, identity):
            and plan.get('recreateReasons') == [], 'unsafe_recovery_plan')
     guest.guard()
     result = executor.run(plan=plan, skip_build=True)
+    waited_for_proxy = False
     for attempt in range(2):
         error = result.get('error')
         if result.get('ok') is not False or not error or not executor.journal.exists():
@@ -606,7 +631,11 @@ def _converge(guest, current, deadline, identity):
                    'unconfirmed_recovery')
 
         google = error == 'google_services_runtime_not_ready' and phase == 'camera_converged'
-        if error in ('rootd_unavailable', 'rootd_deploy_failed', 'component_deploy_failed',
+        if error == 'ipv6_unsupported':
+            _check(not waited_for_proxy and phase == 'camera_converged', _control_failure(result))
+            _wait_for_proxy(guest, executor, plan, boot, result, deadline)
+            waited_for_proxy = True
+        elif error in ('rootd_unavailable', 'rootd_deploy_failed', 'component_deploy_failed',
                      'daemon_activity_launch_failed'):
             # Native bootstrap's rootd attempts share one 30s budget. Under
             # load it can expire while ADB and the daemon are already up.
@@ -647,6 +676,11 @@ def _converge(guest, current, deadline, identity):
            'official_runtime_not_ready')
 
 
+_EARLY_FILESYSTEM_ERRORS = {
+    'statfs_fsid_stage_failed', 'statfs_fsid_runtime_not_running', 'statfs_fsid_verify_failed',
+}
+
+
 def reboot_owned(guest):
     """Use a fresh Android init so apexd discovers system packages at boot."""
     m, cid = guest.manager, guest.cid
@@ -669,9 +703,8 @@ def reboot_owned(guest):
         transport = error in ('daemon_transport_timeout', 'daemon_forward_failed',
                               'daemon_forward_list_failed', 'adb_wait_timeout', 'adb_port_failed')
         if (started.get('ok') is not False or started.get('containerId') != cid
-                or not (transport or (not attempt and error in (
-                    'statfs_fsid_stage_failed', 'statfs_fsid_runtime_not_running',
-                    'runtime_boot_timeout', 'boot_ui_defaults_timeout')))):
+                or not (transport or (not attempt and (error in _EARLY_FILESYSTEM_ERRORS
+                    or error in ('runtime_boot_timeout', 'boot_ui_defaults_timeout'))))):
             break
         for reply in (started.get('daemonForward') or {}, started.get('daemonTransport') or {}):
             _check_forward_owner(reply)
@@ -692,7 +725,7 @@ def reboot_owned(guest):
         guest.guard()
         defaults = getattr(m, '_ensure_initial_boot_ui_defaults', None)
         if error == 'boot_ui_defaults_timeout' or (
-                callable(defaults) and error in ('statfs_fsid_runtime_not_running', 'statfs_fsid_stage_failed')):
+                callable(defaults) and error in _EARLY_FILESYSTEM_ERRORS):
             # alreadyRunning skips the cold-start default, including when
             # /data or the interface was late. Older runtimes have no such step.
             _check(callable(defaults) and defaults(cid, timeout=30).get('ok') is True,
@@ -701,6 +734,11 @@ def reboot_owned(guest):
             _ensure_transport(guest, renew=True, started_at=resumed_at, identity=identity,
                               deadline=deadline - 330)
         guest.guard()
+        if error == 'statfs_fsid_verify_failed':
+            # The first readback can race init. Continue on this boot only.
+            # start_owned_container repeats native verification even on reuse.
+            _leased_record(m, cid, boot=(contract['expected_image_id'], guest.pid, resumed_at),
+                           transport_image=identity)
         _check(time.monotonic() + 330 < deadline, 'start_budget_exhausted')
         started = m.start_owned_container(wait=True, **contract)
         _check(started.get('alreadyRunning') is True, 'restart_unconfirmed')
