@@ -818,6 +818,8 @@ class Cycle:
         self.notice_missing = None
         self.notice_refreshed = False
         self.privacy_sent = False
+        self.privacy_rechecks = 0
+        self.privacy_notice = None
         self.reopened = False
         self.dismissed_sheets = set()
         self.back_sent = {}
@@ -1255,7 +1257,7 @@ class Cycle:
                if v.strip().startswith("mCurrentFocus=")]
         return now == ["Window{" + key + " u0 " + component + "}"]
 
-    def transition_target(self, w):
+    def transition_target(self, w, *, privacy=False):
         """Recognize only a verified replacement foreground, never another overlay."""
         if not w or self.vpn_return_focus(w) != (0, 0):
             return None
@@ -1274,8 +1276,12 @@ class Cycle:
         elif (w["package"] == self.package and w["component"] == MAIN
               and not self.optional_sheet(w)
               and not any("webview" in n.get("class_name", "").lower() for n in w.get("controls", ()))):
+            # The form lives inside MAIN. Its disappearance alone (or an
+            # incomplete hierarchy) cannot prove a return to the home screen.
+            if privacy and (self.has_privacy_text(w) or not self.visible_action(w)):
+                return None
             kind = "home"
-        elif (w["package"] == VPN_PACKAGE and self.sent and self.vpn_consent_focus is None
+        elif (not privacy and w["package"] == VPN_PACKAGE and self.sent and self.vpn_consent_focus is None
               and self.vpn_prompt(w, phase="interruption")):
             kind = "vpn"
         else:
@@ -1291,8 +1297,13 @@ class Cycle:
                 or w.get("display_id") not in (0, None) or proof.get("display_id") not in (0, None)):
             return False
         owner, component = w.get("package"), w.get("component")
-        if not owner and not component and not w.get("stable"):
-            return True
+        if not component:
+            # When WM has no focus, inspect_window may still supply a package
+            # from the XML. It can only justify waiting for a new focus pair.
+            return (owner in (None, "", self.package, NOTICE_PACKAGE)
+                    and not w.get("stable") and not proof.get("exact_match")
+                    and proof.get("token") is None and not proof.get("component")
+                    and proof.get("package") in (None, "", owner))
         if owner == NOTICE_PACKAGE and component == NOTICE_WINDOW and not self.notify_handled:
             return True
         if owner != self.package:
@@ -1302,28 +1313,35 @@ class Cycle:
         return (component == self.package + "/com.google.android.gms.ads.AdActivity"
                 and proof.get("token") in (None, old_token))
 
-    def observe_interruption(self, old_token, deadline):
+    def observe_interruption(self, old_token, deadline, *, privacy=False):
         """Read only. A changed foreground never implies that input succeeded."""
-        if (not self.vpn_setup or not old_token or self.overlay_rechecks
+        used = self.privacy_rechecks if privacy else self.overlay_rechecks
+        if (not self.vpn_setup or not old_token or used
                 or time.monotonic() + 10 >= deadline):
             return False
-        self.overlay_rechecks += 1
+        if privacy:
+            self.privacy_rechecks += 1
+        else:
+            self.overlay_rechecks += 1
+        label = "Privacy" if privacy else "Overlay"
         self.last_action = time.monotonic()
         self.retry_observation = self.check.previous = self.pending_return = None
         self.check.next_read = float("-inf")
         # A notification request can become visible several seconds after
         # the broker has stopped waiting for the touch acknowledgement.
         # Read only during this interval and never dispatch an old offer.
-        until = min(deadline - 5, self.last_action + 30)
+        # On first launch the notice can arrive near 30s. Reserve room for
+        # two complete hierarchy reads without extending the round deadline.
+        until = min(deadline - 5, self.last_action + (30 if self.sent else 60))
         if DebugVpnCheck(self).identity != self.check.identity:
             raise DebugBuildRequired("Application identity changed")
         while time.monotonic() < until:
             window = self.observe()
-            target = self.transition_target(window)
+            target = self.transition_target(window, privacy=privacy)
             if target:
-                if target[2] == old_token or time.monotonic() >= until:
-                    return False
                 kind, component, token, _ = target
+                if time.monotonic() >= until or (token == old_token and not (privacy and kind == "home")):
+                    return False
                 if kind == "vpn":
                     activities = self.check._shell("dumpsys", "activity", "-a", "activities")
                     if not vpn_request_matches(activities, self.package, self.check.identity[1], 0, 0):
@@ -1331,7 +1349,7 @@ class Cycle:
                 if self.device.app_package() != self.package or self.check._identity() != self.check.identity:
                     raise DebugBuildRequired("Application identity changed")
                 fresh = self.observe()
-                verified = self.transition_target(fresh)
+                verified = self.transition_target(fresh, privacy=privacy)
                 if verified == target:
                     break
                 # The hierarchy can be one frame behind WM while Android
@@ -1346,7 +1364,7 @@ class Cycle:
                 return False
             time.sleep(min(POLL_SECONDS, max(0, until - time.monotonic())))
         else:
-            self.log("Overlay observation expired without two stable foreground samples")
+            self.log(label + " observation expired without two stable foreground samples")
             return False
         if time.monotonic() >= until:
             return False
@@ -1364,10 +1382,12 @@ class Cycle:
                 or now - started + fresh["focus_observation"]["elapsed_seconds"] > 5
                 or now >= deadline):
             return False
-        self.log("Overlay interruption verified foreground=" + kind + ", resuming observation")
+        if privacy and kind == "notification":
+            self.privacy_notice = (component, token)
+        self.log(label + " interruption verified foreground=" + kind + ", resuming observation")
         return True
 
-    def send_overlay_input(self, point=None, *, old_token=None, deadline=None):
+    def send_overlay_input(self, point=None, *, old_token=None, deadline=None, privacy=False):
         # If the broker lost the reply, delivery is unknown. Never retry input.
         try:
             if point is None:
@@ -1377,10 +1397,11 @@ class Cycle:
         except (RuntimeError, TimeoutError) as exc:
             kind = "back" if point is None else "tap"
             reason = overlay_input_reason(exc)
-            self.log(f"Overlay input unconfirmed method={kind} reason={reason}")
+            label = "Privacy input unconfirmed" if privacy else f"Overlay input unconfirmed method={kind}"
+            self.log(f"{label} reason={reason}")
             if (reason in {"tap_unconfirmed", "mapping_timeout_before_input", "deadline_before_input",
                            "request_timeout", "adb_timeout"}
-                    and deadline is not None and self.observe_interruption(old_token, deadline)):
+                    and deadline is not None and self.observe_interruption(old_token, deadline, privacy=privacy)):
                 # The next top-level poll must independently authorize every
                 # action. The prior navigation offer remains consumed.
                 raise ResumeObservation() from None
@@ -1564,8 +1585,12 @@ class Cycle:
                     return None
         return (p["token"], root["window_layer"], area, tuple(map(bounds, buttons))), negative
 
+    @staticmethod
+    def has_privacy_text(w):
+        return text_contains(w, {"asks for your consent to use your personal data", "do not consent"})
+
     def handle_privacy(self, w, deadline):
-        if not text_contains(w, {"asks for your consent to use your personal data", "do not consent"}):
+        if not self.has_privacy_text(w):
             return False
         self.screen_hint("Privacy form detected in Foxi")
         target = self.privacy_target(w)
@@ -1577,7 +1602,10 @@ class Cycle:
         if (fresh and target[0] == fresh[0] and self.has_focus(fresh[0][0], MAIN)
                 and time.monotonic() - started <= 5 and time.monotonic() + 2 < deadline):
             self.privacy_sent = True
-            self.tap(fresh[1], "Do not consent on Foxi privacy form")
+            self.send_overlay_input(center(bounds(fresh[1])), old_token=fresh[0][0],
+                                    deadline=deadline, privacy=True)
+            self.last_action = time.monotonic()
+            self.log("Input sent: Do not consent on Foxi privacy form")
         return True
 
     def optional_sheet(self, w):
@@ -1699,6 +1727,11 @@ class Cycle:
             return
         self.notify_handled = True
         self.device.back()
+        if self.privacy_notice == key:
+            # Only a successfully dismissed, independently verified notice
+            # allows a newly observed form to offer the refusal again.
+            self.privacy_sent = False
+        self.privacy_notice = None
         self.last_action = time.monotonic()
         self.log("Optional notification prompt dismissed via Back")
 
@@ -1794,11 +1827,13 @@ class Cycle:
         """Keep the original budgets and invalidate all process-specific state."""
         count, declined = self.connect_count, self.privacy_sent
         retries, rechecks = self.focus_retries, self.overlay_rechecks
+        privacy_rechecks = self.privacy_rechecks
         self.__init__(self.device)
         self.deadline = deadline
         self.reopened = True
         self.focus_retries = retries
         self.overlay_rechecks = rechecks
+        self.privacy_rechecks = privacy_rechecks
         self.connect_count = count
         self.privacy_sent = declined
         self.device.configure_run(package=self.package)

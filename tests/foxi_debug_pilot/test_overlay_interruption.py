@@ -33,6 +33,16 @@ class InterruptedDevice(ConnectionDevice, e["PilotDevice"]):
         self.focus = "mCurrentFocus=Window{" + w["focus_observation"]["token"] + " u0 " + w["component"] + "}"
         return w
 
+    def unfocused_window(self):
+        # With null WM focus, inspect_window can still report the first
+        # control's package. It cannot issue a navigation offer.
+        w = self.inspect_window()
+        w.update(stable=False, component="")
+        w["focus_observation"].update(exact_match=False, token=None, user=None, component="", elapsed_seconds=0)
+        w.pop("native_navigation_observation")
+        self.focus = "mCurrentFocus=null"
+        return w
+
     def tap(self, x, y):
         if self.phase == "home":
             return super().tap(x, y)
@@ -86,7 +96,8 @@ class Interruption(unittest.TestCase):
             self.cycle.run(360)
         self.assertEqual(self.dev.actions, ["open", ("first", 2)])
         self.assertGreater(self.dev.ui_reads, 3)
-        self.assertLess(self.dev.now, 45)
+        self.assertGreaterEqual(self.dev.now - self.cycle.last_action, 60)
+        self.assertLess(self.dev.now - self.cycle.last_action, 61)
 
     def test_notification_arriving_after_the_broker_timeout(self):
         # Keep the first overlay visible until the notification takes focus.
@@ -116,14 +127,18 @@ class Interruption(unittest.TestCase):
     def test_late_notification_with_incomplete_first_and_second_samples(self):
         self.dev.target = "first"
         original = self.dev.inspect_window
-        arrived, reads = [], []
+        started, reads = None, []
 
         def delayed(**kw):
+            nonlocal started
             if self.dev.phase == "first" and len(self.dev.actions) > 1:
-                if not arrived:
-                    arrived.append(self.dev.now + 16)
-                if self.dev.now >= arrived[0]:
+                if started is None:
+                    started = self.dev.now
+                if self.dev.now - started >= 27:
                     self.dev.phase = "notice"
+            # With 1.9s hierarchy reads, verification crosses the old 30s cap.
+            if self.dev.phase in ("first", "notice") and len(self.dev.actions) > 1:
+                self.dev.sleep(1.7)
             w = original(**kw)
             if self.dev.phase == "notice":
                 reads.append(self.dev.now)
@@ -135,10 +150,44 @@ class Interruption(unittest.TestCase):
 
         with patch.object(self.dev, "inspect_window", side_effect=delayed):
             self.cycle.run(360)
-        self.assertGreaterEqual(len(reads), 5)
+        self.assertGreaterEqual(len(reads), 7)  # Five for the handoff, two fresh reads for Back.
+        self.assertGreater(reads[4] - started, 30)
         self.assertEqual(self.cycle.overlay_rechecks, 1)
         self.assertEqual([x if isinstance(x, str) else x[0] for x in self.dev.actions],
                          ["open", "first", "notification", "resumed", "connect", "close"])
+
+    def test_null_focus_with_known_package_discards_the_incomplete_pair(self):
+        self.cycle.vpn_setup = True
+        app_gap = self.dev.unfocused_window()
+        self.dev.phase = "notice"
+        frames = [app_gap, self.dev.inspect_window(), self.dev.unfocused_window(),
+                  self.dev.inspect_window(), self.dev.inspect_window()]
+        with patch.object(self.dev, "inspect_window", side_effect=frames) as read:
+            self.assertTrue(self.cycle.observe_interruption("adc2", 360))
+        self.assertEqual(read.call_count, len(frames))
+        self.assertFalse(self.dev.actions)
+        self.assertFalse(self.cycle.notify_handled)
+
+    def test_null_focus_rejects_foreign_or_conflicting_evidence_immediately(self):
+        self.cycle.vpn_setup = True
+        for window, proof in (
+                ({"package": "com.example.other"}, {"package": "com.example.other"}),
+                ({}, {"package": "com.example.other"}),
+                ({}, {"component": e["MAIN"]}),
+                ({"stable": True}, {}),
+                ({}, {"exact_match": True}),
+                ({}, {"token": "abc2"}),
+                ({}, {"user": 10}),
+                ({"display_id": 4}, {"display_id": 4})):
+            with self.subTest(window=window, proof=proof):
+                w = self.dev.unfocused_window()
+                w.update(window)
+                w["focus_observation"].update(proof)
+                self.cycle.overlay_rechecks = 0
+                with patch.object(self.dev, "inspect_window", return_value=w) as read:
+                    self.assertFalse(self.cycle.observe_interruption("adc2", 360))
+                    read.assert_called_once()
+                self.assertFalse(self.dev.actions)
 
     def test_foreground_change_never_waits_for_a_different_overlay_or_user(self):
         self.cycle.vpn_setup = True
@@ -154,15 +203,20 @@ class Interruption(unittest.TestCase):
                 read.assert_called_once()
             self.assertFalse(self.dev.actions)
 
-    def test_partial_notice_expires_without_input(self):
-        self.cycle.vpn_setup = True
+    def test_partial_notice_obeys_connection_and_round_limits_without_input(self):
         self.dev.phase = "notice"
         w = self.dev.inspect_window()
         w.update(controls=[])
-        with patch.object(self.dev, "inspect_window", return_value=w):
-            self.assertFalse(self.cycle.observe_interruption("adc2", 360))
-        self.assertLess(self.dev.now, 31)
-        self.assertFalse(self.dev.actions)
+        for sent, remaining, limit in ((False, 360, 60), (True, 360, 30), (False, 42, 37)):
+            with self.subTest(sent=sent, remaining=remaining):
+                cycle = e["Cycle"](self.dev)
+                cycle.vpn_setup = True
+                cycle.sent = sent
+                start = self.dev.now
+                with patch.object(self.dev, "inspect_window", return_value=w):
+                    self.assertFalse(cycle.observe_interruption("adc2", start + remaining))
+                self.assertAlmostEqual(self.dev.now - start, limit)
+                self.assertFalse(self.dev.actions)
 
     def test_unknown_stop_or_ownership_loss_never_continues(self):
         for error in ("Device script is stopping", "The registered Android container is stopped",
