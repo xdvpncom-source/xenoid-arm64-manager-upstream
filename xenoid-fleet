@@ -897,7 +897,7 @@ def execute(args: argparse.Namespace, command: list[str]) -> int:
     if args.action == "capacity":
         report = capacity_report(memory_reserve_mib=args.memory_reserve_mib, cpu_reserve=args.cpu_reserve)
         if official is not None:
-            report = official[0]["capacity"](report)
+            report = official[0]["capacity"](report, official[1])
         if args.json:
             print(json.dumps(report, sort_keys=True))
         else:
@@ -1026,7 +1026,7 @@ def main(argv: list[str] | None = None) -> int:
     adb = commands.add_parser("adb", help="run device-scoped native ADB QA")
     adb.add_argument("ids", metavar="ID")
     adb.add_argument("adb_args", nargs=argparse.REMAINDER)
-    capacity = commands.add_parser("capacity", help="read host capacity for fresh 1-CPU/2-GiB devices")
+    capacity = commands.add_parser("capacity", help="read capacity for the installed device profile")
     capacity.add_argument("--json", action="store_true")
     capacity.add_argument("--memory-reserve-mib", type=int, help="explicit host reserve, at least 1024 MiB; default 1024 MiB")
     capacity.add_argument("--cpu-reserve", type=int, default=1, help="host CPU reserve, at least 1")

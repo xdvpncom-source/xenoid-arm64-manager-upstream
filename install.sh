@@ -181,13 +181,16 @@ if [[ -n $artifact_archive ]]; then
     # independently supplied archive digest and every original artifact.
     install -o root -g root -m 0600 -- "$artifact_archive" "$stage/upstream-build.tar.xz"
     printf 'Checking ARM64 build archive against the installed source and tools.\n'
-    if "${runner[@]}" package-build install --archive "$stage/upstream-build.tar.xz" --sha256 "$artifact_sha" --upstream "$upstream"; then
+    import_options=()
+    if (( panel_prebuilt )); then import_options+=(--panel-prebuilt); fi
+    if "${runner[@]}" package-build install --archive "$stage/upstream-build.tar.xz" --sha256 "$artifact_sha" --upstream "$upstream" "${import_options[@]}"; then
         printf 'ARM64 build archive verified and imported.\n'
     else
         rc=$?
-        # Only a pre-publication toolchain mismatch can select the source path.
+        # Matching records are already verified. Only the original builder
+        # may materialize outputs or build the targets reported as mismatches.
         if (( ! panel_prebuilt || rc != 3 )); then exit "$rc"; fi
-        printf 'ARM64 toolchain changed. Building from the pinned source.\n'
+        printf 'ARM64 toolchain changed. Reusing verified targets and rebuilding unmatched targets from pinned source.\n'
         artifact_archive=
     fi
 fi
@@ -208,13 +211,13 @@ targets = result['targets']
 reused = sum(row['status'] == 'reused' for row in targets.values())
 print(f"ARM64 build complete. Reused {reused}/{len(targets)} targets in {result['durationMs']} ms.")
 PYBUILD
+install -d -o root -g root -m 0755 "$prefix/control"
+install -o root -g root -m 0644 "$source_tree/control/upstream_lifecycle.py" "$prefix/control/upstream_lifecycle.py"
 "${runner[@]}" profile > "$stage/official-upstream.json"
 install -o root -g root -m 0644 "$stage/official-upstream.json" "$prefix/official-upstream.json"
 install -o root -g root -m 0755 "$source_tree/xenoid-fleet" "$prefix/xenoid-fleet"
-install -d -o root -g root -m 0755 "$prefix/control"
 install -o root -g root -m 0644 "$source_tree/control/android_tun.py" "$prefix/control/android_tun.py"
 install -o root -g root -m 0644 "$source_tree/control/android_webview.py" "$prefix/control/android_webview.py"
-install -o root -g root -m 0644 "$source_tree/control/upstream_lifecycle.py" "$prefix/control/upstream_lifecycle.py"
 launcher=/usr/local/bin/xenoid-fleet
 if [[ -e $launcher || -L $launcher ]]; then
     [[ -L $launcher && $(readlink "$launcher") == "$prefix/xenoid-fleet" ]] || fail 'Existing launcher was retained.'

@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 from types import SimpleNamespace
@@ -226,6 +227,109 @@ class UpstreamBuildPackageTests(unittest.TestCase):
         self.assertFalse(result['public_outputs_installed'])
         self.assertEqual((SDK.imported, SDK.published), (25, 25))
         self.assertFalse((self.root/'native').exists())
+
+    def panel_install(self, pin):
+        argv = ['helper', 'install', '--archive', str(self.archive), '--sha256', pin,
+                '--upstream', str(self.root), '--panel-prebuilt']
+        output = io.StringIO()
+        with patch.object(sys, 'argv', argv), contextlib.redirect_stdout(output):
+            code = package.main()
+        return code, json.loads(output.getvalue())
+
+    def test_panel_cli_reuses_only_exact_targets_then_requests_original_ensure(self):
+        pin = self.create()
+        shutil.rmtree(self.root/'.xenoid/cache/artifacts')
+        changed = SDK.names[7]
+
+        def one_change(builder, target, original=SDK._identity):
+            inputs, tools = original(builder, target)
+            return inputs, ('1' * 64 if target.output_directory == 'native/'+changed else tools)
+
+        with patch.object(SDK, '_identity', one_change):
+            with self.assertRaises(package.IncompatibleBuildTools):
+                package.consume(self.root, self.archive, pin, install=True)
+            self.assertEqual((SDK.imported, SDK.published), (0, 0))
+            code, result = self.panel_install(pin)
+            self.assertEqual((code, result['targets'], result['rebuild']), (3, 24, [changed]))
+            self.assertTrue(result['original_ensure_required'])
+            self.assertFalse(result['public_outputs_installed'])
+            self.assertEqual((SDK.imported, SDK.published), (24, 24))
+            self.assertIsNone(self.builder._load_record(changed, validate_objects=True))
+            skipped_digest = package.digest(('compiled:'+changed).encode())
+            self.assertFalse((self.builder._object_root/skipped_digest).exists())
+            for name in set(SDK.names) - {changed}:
+                self.assertIsNotNone(self.builder._load_record(name, validate_objects=True))
+        code, result = self.panel_install(pin)
+        self.assertEqual((code, result['targets'], result['rebuild']), (0, 25, []))
+
+    def test_panel_all_tools_changed_publishes_nothing(self):
+        pin = self.create()
+        SDK.tool = 'tool-v2'
+        code, result = self.panel_install(pin)
+        self.assertEqual((code, result['targets'], result['rebuild']), (3, 0, list(SDK.names)))
+        self.assertFalse(result['installed'])
+        self.assertEqual((SDK.imported, SDK.published), (0, 0))
+
+    def test_panel_must_validate_even_objects_on_targets_with_new_tools(self):
+        self.create()
+        SDK.tool = 'tool-v2'
+
+        def break_object(rows):
+            first, data = rows[0]
+            manifest = json.loads(data)
+            member, data = rows[1]
+            self.assertTrue(member.name.startswith('objects/'))
+            changed = b'X' + data[1:]
+            entry = next(r for r in manifest['files'] if r['path'] == member.name)
+            entry['sha256'] = package.digest(changed)
+            return [(first, package.canonical(manifest)), (member, changed)] + rows[2:]
+
+        with self.assertRaisesRegex(RuntimeError, 'original_record_invalid'):
+            self.panel_install(self.mutate_tar(break_object))
+        self.assertEqual((SDK.imported, SDK.published), (0, 0))
+
+    def test_panel_with_tool_drift_still_rejects_unreferenced_objects(self):
+        self.create()
+        SDK.tool = 'tool-v2'
+
+        def append(rows):
+            first, data = rows[0]
+            manifest = json.loads(data)
+            body = b'not a target output'
+            sha = package.digest(body)
+            member = tarfile.TarInfo('objects/'+sha)
+            member.mode, member.size = 0o600, len(body)
+            manifest['files'].append(dict(path=member.name, size=len(body), sha256=sha, mode='0600'))
+            body_manifest = package.canonical(manifest)
+            first.size = len(body_manifest)
+            return [(first, body_manifest)] + rows[1:] + [(member, body)]
+
+        with self.assertRaisesRegex(RuntimeError, 'unreferenced_payload'):
+            self.panel_install(self.mutate_tar(append))
+        self.assertEqual((SDK.imported, SDK.published), (0, 0))
+
+    def test_panel_rechecks_all_inputs_and_tool_hashes_before_publication(self):
+        pin = self.create()
+        SDK.tool = 'tool-v2'
+        for field in ('source', 'tools'):
+            count = 0
+
+            def change(builder, target, original=SDK._identity):
+                nonlocal count
+                count += 1
+                inputs, tools = original(builder, target)
+                if count == len(SDK.names) and field == 'source':
+                    return '0' * 64, tools
+                if count > len(SDK.names) and field == 'tools':
+                    return inputs, '1' * 64
+                return inputs, tools
+
+            with self.subTest(field=field), patch.object(SDK, '_identity', change):
+                error = 'input_or_tool_mismatch' if field == 'source' else 'inputs_changed_before_install'
+                with self.assertRaisesRegex(RuntimeError, error) as failure:
+                    self.panel_install(pin)
+                self.assertNotIsInstance(failure.exception, package.IncompatibleBuildTools)
+                self.assertEqual((SDK.imported, SDK.published), (0, 0))
 
     def test_archive_sha_rejection_does_not_create_cache_or_publish(self):
         self.create()

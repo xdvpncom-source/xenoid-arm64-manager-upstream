@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import platform
 import pwd
+import runpy
 import stat
 import subprocess
 import sys
@@ -26,11 +27,11 @@ TOOL_KEYS = ('HOME', 'PATH', 'TMPDIR', 'JAVA_HOME', 'CARGO_HOME', 'RUSTUP_HOME',
              'XENOID_NDK_VERSION', 'ANDROID_API', 'ANDROID_BUILD_TOOLS', 'XENOID_ANDROID_API')
 
 
-def official_descriptor(source=None):
+def official_descriptor(source=None, *, memory_mb=2048):
     value = {'schema': 'dev.xenoid.fleet.official-upstream/v1',
             'source_commit': COMMIT, 'source_repository': REPOSITORY,
             'archetype': 'pixel-6-pro-a15', 'gpu_mode': 'guest',
-            'display_refresh_hz': 60, 'cpus': 2, 'memory_mb': 2048,
+            'display_refresh_hz': 60, 'cpus': 2, 'memory_mb': memory_mb,
             'base_image': BASE_IMAGE}
     if source and source.get('state') == 'compat':
         value['regen_compatibility'] = source['compatibility_sha256']
@@ -173,7 +174,9 @@ def main(argv=None):
     command, rest = args[0], args[1:]
     if command == 'profile':
         need(not rest, 'profile_takes_no_arguments')
-        print(json.dumps(official_descriptor(source), sort_keys=True), flush=True)
+        lifecycle = runpy.run_path(str(PREFIX/'control/upstream_lifecycle.py'))
+        memory_mb = lifecycle['installation_memory_mb'](PREFIX/'official-upstream.json')
+        print(json.dumps(official_descriptor(source, memory_mb=memory_mb), sort_keys=True), flush=True)
         return 0
     if command == 'environment':
         need(not rest, 'environment_takes_no_arguments')

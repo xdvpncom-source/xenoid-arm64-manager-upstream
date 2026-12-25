@@ -105,9 +105,10 @@ class IncompatibleBuildTools(RuntimeError):
     """The pinned inputs match, but the receiving toolchain differs."""
 
 
-def validate(builder, names, *, preflight=False):
+def inspect_records(builder, names):
+    """Validate every source and object, and retain host tool hashes for drift checks."""
     records = {}
-    tools_changed = False
+    tools_changed = {}
     for name in sorted(names):
         record = builder._load_record(name, validate_objects=True)
         require(record is not None, 'original_record_invalid')
@@ -116,10 +117,14 @@ def validate(builder, names, *, preflight=False):
                 'record_timestamp')
         inputs, tools = builder._identity(builder.catalog[name])
         require(inputs == record.input_sha256, 'input_or_tool_mismatch')
-        tools_changed |= tools != record.tool_sha256
+        if tools != record.tool_sha256:
+            tools_changed[name] = tools
         records[name] = record
-    if preflight and tools_changed:
-        raise IncompatibleBuildTools('upstream_build_input_or_tool_mismatch')
+    return records, tools_changed
+
+
+def validate(builder, names):
+    records, tools_changed = inspect_records(builder, names)
     require(not tools_changed, 'input_or_tool_mismatch')
     return records
 
@@ -258,7 +263,8 @@ def unpack(archive, expected_sha, stage):
     return manifest
 
 
-def consume(upstream, archive, expected_sha, *, install=False):
+def consume(upstream, archive, expected_sha, *, install=False, panel_prebuilt=False):
+    require(not panel_prebuilt or install, 'panel_requires_install')
     root = Path(upstream).absolute()
     initial = source_fence(root)
     module = load_upstream(root)
@@ -272,34 +278,41 @@ def consume(upstream, archive, expected_sha, *, install=False):
         # Select isolated cache file roots only. All upstream catalog, source/
         # tool identity, record and ELF/object validation functions stay intact.
         reader._record_root, reader._object_root = stage / 'records', stage / 'objects'
-        records = validate(reader, module.ALL_TARGETS, preflight=install)
+        records, rebuild = inspect_records(reader, module.ALL_TARGETS)
         required = {'records/' + n + '.json' for n in records}
         required |= {'objects/' + o.sha256 for r in records.values() for o in r.outputs}
         require({r['path'] for r in manifest['files']} == required, 'unreferenced_payload')
         generated_fence(root, initial, records)
         require(source_fence(root) == initial, 'source_changed_during_verification')
         if not install:
+            require(not rebuild, 'input_or_tool_mismatch')
             return {'ok': True, 'verified': True, 'targets': 25, 'installed': False}
+        if rebuild and not panel_prebuilt:
+            raise IncompatibleBuildTools('upstream_build_input_or_tool_mismatch')
+        # A panel archive may seed the exact matches only. Recheck the whole
+        # archive under lock, including the records we will leave to the builder.
+        selected = {name: record for name, record in records.items() if name not in rebuild}
         publisher = module.ArtifactBuilder(root, environment=dict(os.environ))
         with output_locks(publisher):
-            require(validate(reader, module.ALL_TARGETS) == records
+            require(inspect_records(reader, module.ALL_TARGETS) == (records, rebuild)
                     and source_fence(root) == initial, 'inputs_changed_before_install')
-            for name, record in records.items():
+            for name, record in selected.items():
                 previous = publisher._load_record(name, validate_objects=True)
                 if previous is not None and (previous.input_sha256, previous.tool_sha256) == (
                         record.input_sha256, record.tool_sha256):
                     require(previous.outputs == record.outputs, 'artifact_nondeterministic')
-            for record in records.values():
+            for record in selected.values():
                 for output in record.outputs:
                     publisher._import_object(output, stage / 'objects' / output.sha256)
             with publisher._manifest_lock():
-                for record in records.values():
+                for record in selected.values():
                     require(publisher._identity(publisher.catalog[record.target]) ==
                             (record.input_sha256, record.tool_sha256), 'inputs_changed_during_install')
                     publisher._publish_record(record)
-            require(validate(publisher, module.ALL_TARGETS) == records
+            require(validate(publisher, selected) == selected
                     and source_fence(root) == initial, 'installed_verification_failed')
-        return {'ok': True, 'verified': True, 'targets': 25, 'installed': True,
+        return {'ok': True, 'verified': True, 'targets': len(selected), 'installed': bool(selected),
+                'rebuild': sorted(rebuild),
                 'public_outputs_installed': False, 'original_ensure_required': True}
 
 
@@ -312,15 +325,20 @@ def main():
         child.add_argument('--archive', type=Path, required=True)
         if action != 'create':
             child.add_argument('--sha256', required=True)
+        if action == 'install':
+            child.add_argument('--panel-prebuilt', action='store_true',
+                               help='Seed matching targets and exit 3 if a tool change requires a build.')
     args = parser.parse_args()
     result = create(args.upstream, args.archive) if args.action == 'create' else consume(
-        args.upstream, args.archive, args.sha256, install=args.action == 'install')
+        args.upstream, args.archive, args.sha256, install=args.action == 'install',
+        panel_prebuilt=getattr(args, 'panel_prebuilt', False))
     print(json.dumps(result, sort_keys=True))
+    return 3 if result.get('rebuild') else 0
 
 
 if __name__ == '__main__':
     try:
-        main()
+        sys.exit(main())
     except IncompatibleBuildTools as error:
         print(json.dumps({'ok': False, 'error': str(error)}), file=sys.stderr)
         sys.exit(3)

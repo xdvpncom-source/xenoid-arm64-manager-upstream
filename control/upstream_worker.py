@@ -8,6 +8,7 @@ import subprocess
 import time
 
 
+_OFFICIAL_MEMORY_MB = 2048
 _FOXI_TEST_APK = "624c98ba4ce6b80697c1e1c2e16008647e2b5340e005f2771043c9771c7f3972"
 
 
@@ -70,7 +71,7 @@ def _official_resource_binding(manager, owned):
     native = {key: getattr(cfg, key, None) for key in
               ("device_archetype", "cpus", "memory_mb", "gpu_mode", "display_refresh_hz")}
     if native != {"device_archetype": "pixel-6-pro-a15", "cpus": 2,
-                  "memory_mb": 2048, "gpu_mode": "guest", "display_refresh_hz": 60}:
+                  "memory_mb": _OFFICIAL_MEMORY_MB, "gpu_mode": "guest", "display_refresh_hz": 60}:
         raise ValueError("official_resource_configuration_changed")
     state, caps = owned.get("State") or {}, owned.get("HostConfig") or {}
     cid = owned.get("Id")
@@ -78,7 +79,8 @@ def _official_resource_binding(manager, owned):
             or state.get("Running") is not True
             or type(state.get("Pid")) is not int or state["Pid"] <= 0
             or not state.get("StartedAt") or not owned.get("Image")
-            or caps.get("NanoCpus") != 2_000_000_000 or caps.get("Memory") != 2048 * 1024 * 1024):
+            or caps.get("NanoCpus") != 2_000_000_000
+            or caps.get("Memory") != _OFFICIAL_MEMORY_MB * 1024 * 1024):
         raise ValueError("official_resource_runtime_changed")
     return {"instance_id": context.instance_id, "resource_tag": context.resource_tag,
             "instance_name": context.instance_name, "state_root": str(context.state_root),

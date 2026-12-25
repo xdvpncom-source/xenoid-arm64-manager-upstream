@@ -33,22 +33,29 @@ def document(result, reason):
     return row
 
 
-def official(ssh):
+def _official_memory_mb(ssh):
+    """Return the reviewed host limit. Only a verified legacy installation returns None."""
     result = ssh.root(["sh", "-c",
         'if test -L "$1"; then exit 2; elif test -f "$1"; then cat "$1"; '
         'elif test -e "$1" || test -e /opt/xenoid-fleet/upstream-run.py || '
         'test -L /opt/xenoid-fleet/upstream-run.py; then exit 2; '
         'else printf legacy; fi', "fleet", MARKER], timeout=15, capture=8192)
     if result.code == 0 and result.stdout == b"legacy":
-        return False
+        return None
     data = document(result, "Cannot verify the Fleet runtime descriptor")
     expected = {"schema": SCHEMA, "source_commit": PIN, "base_image": BASE_IMAGE,
                 "source_repository": "https://github.com/Umiade/xenoid.git",
-                "cpus": 2, "memory_mb": 2048, "archetype": "pixel-6-pro-a15",
+                "cpus": 2, "archetype": "pixel-6-pro-a15",
                 "gpu_mode": "guest", "display_refresh_hz": 60}
-    if not expected.items() <= data.items():
+    memory_mb = data.get("memory_mb")
+    if (type(memory_mb) is not int or memory_mb not in (2048, 4096)
+            or not expected.items() <= data.items()):
         raise RemoteError("Official runtime differs from this panel release")
-    return True
+    return memory_mb
+
+
+def official(ssh):
+    return _official_memory_mb(ssh) is not None
 
 
 def capacity(ssh, count):
@@ -65,7 +72,8 @@ def capacity(ssh, count):
 
 def automation_files(ssh, files):
     """Adapt pinned worker infrastructure while preserving the user script SDK."""
-    if not official(ssh):
+    memory_mb = _official_memory_mb(ssh)
+    if memory_mb is None:
         return files
     source = files["qa_graphics.py"]
     if hashlib.sha256(source.encode()).hexdigest() != GRAPHICS_SHA256:
@@ -73,6 +81,12 @@ def automation_files(ssh, files):
     start = source.index("def worker_boundary(")
     end = source.index("def main(", start)
     boundary = Path(__file__).with_name("upstream_worker.py").read_text(encoding="utf-8")
+    # Pin this worker to the same descriptor as the host. A matching pair of
+    # changed Docker and native settings must still fail resource validation.
+    memory_pin = "_OFFICIAL_MEMORY_MB = 2048"
+    if boundary.count(memory_pin) != 1:
+        raise RemoteError("Cannot verify the official worker memory limit")
+    boundary = boundary.replace(memory_pin, f"_OFFICIAL_MEMORY_MB = {memory_mb}")
     loader = Path(__file__).with_name("upstream_regeneration.py").read_text(encoding="utf-8")
     candidate = source[:start] + boundary + "\n\n" + loader + "\n\n" + source[end:]
     compile(candidate, "qa_graphics.py", "exec")

@@ -20,6 +20,7 @@ SCHEMA = 'dev.xenoid.fleet.official-upstream/v1'
 COMMIT = '0a76ed95c3555cce945873b9591fba7e3ea2eb36'
 PROFILE = {'archetype': 'pixel-6-pro-a15', 'gpu_mode': 'guest',
            'display_refresh_hz': 60, 'cpus': 2, 'memory_mb': 2048}
+MEMORY_PROFILES = (2048, 4096)
 BASE_IMAGE = 'redroid/redroid@sha256:b51bde9cef80f7bd7581148192f2b2f4d41f23c6344cfe88eceeb8ddd67490ee'
 IMAGE_TAG = 'redroid/redroid:15.0.0_64only-latest'
 NAME = re.compile(r'phone-([1-9][0-9]{0,25})\Z')
@@ -52,25 +53,46 @@ def load_descriptor(path: Path) -> dict:
             or not isinstance(value.get('source_repository'), str)
             or value['source_repository'].rstrip('/').removesuffix('.git')
                 != 'https://github.com/Umiade/xenoid'
-            or any(value.get(key) != expected for key, expected in PROFILE.items())
+            or type(value.get('memory_mb')) is not int or value['memory_mb'] not in MEMORY_PROFILES
+            or any(value.get(key) != expected for key, expected in PROFILE.items() if key != 'memory_mb')
             or value.get('base_image') != BASE_IMAGE):
         raise ValueError('Official upstream descriptor does not match the reviewed Android 15 profile')
     return value
 
 
-def capacity(report: dict) -> dict:
+def _cpu_slots(cpus, reserve):
+    return max(1, (cpus - reserve) // 2) if cpus >= 2 and cpus > reserve else 0
+
+
+def installation_memory_mb(marker: Path) -> int:
+    """Choose one host profile at installation. Never resize existing devices implicitly."""
+    if os.path.lexists(marker):
+        return load_descriptor(marker)['memory_mb']
+    slots = _cpu_slots(len(os.sched_getaffinity(0)), 1)
+    physical_mib = os.sysconf('SC_PHYS_PAGES') * os.sysconf('SC_PAGE_SIZE') // 1024**2
+    # Leave at least 2 GiB for Linux and its services. Never count zram as
+    # physical capacity or reduce the existing CPU-based recommendation.
+    return 4096 if slots and physical_mib >= slots * 4096 + 2048 else 2048
+
+
+def capacity(report: dict, profile=None) -> dict:
     """Preserve the old capacity schema, using the official two-CPU contract."""
+    memory_mb = (PROFILE if profile is None else profile)['memory_mb']
+    memory_bytes = memory_mb * 1024**2
     result = {**report, 'per_device': {**report['per_device'], 'cpu_count': 2,
-                                    'cpu_limit_is_maximum': True, 'cpu_planning_weight': 1},
-              'runtime': {'core': 'official', **PROFILE, 'preview_fps_policy': 'consumer'}}
+                                    'memory_bytes': memory_bytes,
+                                    'cpu_limit_is_maximum': True, 'cpu_planning_weight': 2},
+              'runtime': {'core': 'official', **PROFILE, 'memory_mb': memory_mb,
+                          'preview_fps_policy': 'consumer'}}
     # Keep a conservative two-CPU planning slot on larger hosts. The smallest
     # supported two-CPU host can run one quota-limited guest, sharing the host
     # CPU reserve rather than promising exclusive cores that do not exist.
     budget = report['host']['cpu_count'] - report['reserve']['cpu_count']
-    result['max_by_cpu'] = max(1, budget // 2) if budget > 0 and report['host']['cpu_count'] >= 2 else 0
-    result['per_device']['cpu_planning_weight'] = 2
+    result['max_by_cpu'] = _cpu_slots(report['host']['cpu_count'], report['reserve']['cpu_count'])
+    available = report['host']['memory_total_bytes'] - report['reserve']['memory_bytes']
+    result['max_by_memory'] = max(0, available // memory_bytes)
     result['cpu_reserve_shared_on_small_host'] = budget == 1 and report['host']['cpu_count'] >= 2
-    result['recommended_count'] = min(result['max_by_cpu'], report['max_by_memory'])
+    result['recommended_count'] = min(result['max_by_cpu'], result['max_by_memory'])
     result['swap_capacity_ok'] = report['host']['swap_total_bytes'] >= result['recommended_count'] * result['per_device']['swap_limit_bytes']
     return result
 
@@ -120,7 +142,7 @@ class Lifecycle:
     def check_profile(self, number, *, no_google=False):
         config = self.configuration(number)
         expected = {'device_archetype': self.profile['archetype'], 'gpu_mode': 'guest',
-                    'cpus': 2, 'memory_mb': 2048, 'display_refresh_hz': 60,
+                    'cpus': 2, 'memory_mb': self.profile['memory_mb'], 'display_refresh_hz': 60,
                     'image': IMAGE_TAG}
         if any(config.get(key) != value for key, value in expected.items()):
             raise self.error('Existing device has a different official profile; no implicit migration is allowed')
@@ -200,7 +222,7 @@ class Lifecycle:
         rows = self.registry()
         if number not in rows:
             command = ['init', '--archetype', self.profile['archetype'], '--backend', 'linux-docker',
-                       '--gpu-mode', 'guest', '--cpus', '2', '--memory-mb', '2048',
+                       '--gpu-mode', 'guest', '--cpus', '2', '--memory-mb', str(self.profile['memory_mb']),
                        '--display-refresh-hz', '60', '--image', IMAGE_TAG]
             if no_google:
                 command.append('--no-google-services')

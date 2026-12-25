@@ -52,6 +52,34 @@ class TestAutomation(unittest.TestCase):
         mod.reconcile_one = Mock(side_effect=AssertionError("legacy renderer invoked"))
         mod._official_status = Mock(return_value=self.status)
 
+    def test_worker_limit_pinned_to_reviewed_host_descriptor(self):
+        self.assertEqual(self.mod._OFFICIAL_MEMORY_MB, 2048)
+        for invalid in (4096.0, 3072, '4096', None):
+            self.ssh.root.return_value.stdout = json.dumps({**profile, 'memory_mb': invalid}).encode()
+            with self.assertRaisesRegex(RuntimeError, 'runtime differs'):
+                panel.automation_files(self.ssh, self.payload)
+        self.ssh.root.return_value.stdout = json.dumps({**profile, 'memory_mb': 4096}).encode()
+        code = panel.automation_files(self.ssh, self.payload)['qa_graphics.py']
+        mod = ModuleType("qa_graphics")
+        mod.__file__ = "qa_graphics.py"
+        exec(compile(code, mod.__file__, 'exec'), mod.__dict__)
+        self.assertEqual(mod._OFFICIAL_MEMORY_MB, 4096)
+        context = SimpleNamespace(instance_id='abc', resource_tag='phone', instance_name='phone-1',
+                                  state_root=Path('/example'))
+        cfg = SimpleNamespace(device_archetype='pixel-6-pro-a15', memory_mb=4096, cpus=2,
+                              gpu_mode='guest', display_refresh_hz=60)
+        manager = SimpleNamespace(cfg=cfg, context=context)
+        owned = {'Id': self.cid, 'Image': 'test', 'State': {'Running': True, 'Pid': 12, 'StartedAt': 'test'},
+                 'HostConfig': {'NanoCpus': 2_000_000_000, 'Memory': 4*1024**3}}
+        self.assertEqual(mod._official_resource_binding(manager, owned)['configuration']['memory_mb'], 4096)
+        owned['HostConfig']['Memory'] = 2*1024**3
+        with self.assertRaisesRegex(ValueError, 'runtime_changed'):
+            mod._official_resource_binding(manager, owned)
+        cfg.memory_mb = 2048
+        with self.assertRaisesRegex(ValueError, 'configuration_changed'):
+            mod._official_resource_binding(manager, owned)
+        self.assertEqual(self.mod._official_resource_binding(manager, owned)['configuration']['memory_mb'], 2048)
+
     def managed(self):
         helper = ModuleType("identity_reservations")
         helper.__file__ = "identity_reservations.py"

@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -25,6 +26,7 @@ def load(name, path):
 
 M = load('official_lifecycle_tests_helper', ROOT / 'control/upstream_lifecycle.py')
 F = load('official_lifecycle_tests_fleet', ROOT / 'xenoid-fleet')
+R = load('official_lifecycle_tests_runner', ROOT / 'scripts/upstream-run.py')
 PROFILE = {'schema': M.SCHEMA, 'source_commit': M.COMMIT,
            'source_repository': 'https://github.com/Umiade/xenoid',
            **M.PROFILE, 'base_image': M.BASE_IMAGE}
@@ -100,6 +102,54 @@ class DescriptorTests(unittest.TestCase):
         self.path.write_text(json.dumps(PROFILE)); self.path.chmod(0o600)
     def test_exact_reviewed_descriptor(self):
         self.assertEqual(M.load_descriptor(self.path), PROFILE)
+    def test_existing_descriptor_remains_authoritative_on_reinstall(self):
+        for memory in (2048, 4096):
+            self.path.write_text(json.dumps({**PROFILE, 'memory_mb': memory}))
+            self.assertEqual(M.installation_memory_mb(self.path), memory)
+        for invalid in (4096.0, 0, 3072, '4096'):
+            self.path.write_text(json.dumps({**PROFILE, 'memory_mb': invalid}))
+            with self.assertRaises(ValueError):
+                M.installation_memory_mb(self.path)
+
+    def test_fresh_limit_needs_real_headroom_for_every_slot(self):
+        self.path.unlink()
+        for cpus, ram, memory, count in [(2, 3800, 2048, 1), (4, 7729, 4096, 1),
+                                         (4, 6143, 2048, 1), (8, 14000, 2048, 3),
+                                         (8, 15500, 4096, 3), (16, 30000, 2048, 7),
+                                         (16, 31000, 4096, 7)]:
+            pages = {'SC_PHYS_PAGES': ram * 256, 'SC_PAGE_SIZE': 4096}
+            with self.subTest(cpus=cpus, ram=ram), \
+                    patch.object(os, 'sched_getaffinity', return_value=set(range(cpus)), create=True), \
+                    patch.object(os, 'sysconf', side_effect=pages.__getitem__):
+                selected = M.installation_memory_mb(self.path)
+                self.assertEqual(selected, memory)
+                report = F.capacity_report(memory_total_bytes=ram * 1024**2, cpu_count=cpus,
+                                           swap_total_bytes=8*1024**3)
+                capacity = M.capacity(report, {**PROFILE, 'memory_mb': selected})
+                self.assertEqual(capacity['recommended_count'], count)
+                self.assertEqual(capacity['runtime']['memory_mb'], memory)
+                self.assertEqual(capacity['per_device']['memory_bytes'], memory * 1024**2)
+                self.assertEqual(capacity['max_by_memory'], (ram - 1024) // memory)
+
+    def test_profile_command_uses_installed_lifecycle_before_publishing_descriptor(self):
+        installer = (ROOT / 'install.sh').read_text()
+        self.assertLess(installer.index('"$prefix/control/upstream_lifecycle.py"'),
+                        installer.index('"${runner[@]}" profile'))
+        env = {'HOME': '/root', 'PATH': '/usr/bin'}
+        pages = {'SC_PHYS_PAGES': 7729 * 256, 'SC_PAGE_SIZE': 4096}
+        with patch.object(R, 'PREFIX', ROOT), patch.dict(os.environ, env, clear=True), \
+                patch.object(R, 'canonical_environment', return_value=env), \
+                patch.object(os, 'getuid', return_value=0), patch.object(os, 'geteuid', return_value=0), \
+                patch.object(R.pwd, 'getpwuid', return_value=SimpleNamespace(pw_dir='/root')), \
+                patch.object(R.platform, 'system', return_value='Linux'), \
+                patch.object(R.platform, 'machine', return_value='aarch64'), \
+                patch.object(R, 'source_guard', return_value={}), patch.object(os, 'umask'), \
+                patch.object(os, 'sched_getaffinity', return_value=set(range(4)), create=True), \
+                patch.object(os, 'sysconf', side_effect=pages.__getitem__), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(R.main(['profile']), 0)
+        self.assertEqual(json.loads(out.getvalue()), R.official_descriptor(memory_mb=4096))
+
     def test_rejects_mismatched_runtime_profile_or_source(self):
         for key, value in [('archetype', 'pixel-6-pro'), ('source_commit', '0'*40),
                            ('gpu_mode', 'drm'), ('display_refresh_hz', 10),
@@ -155,6 +205,16 @@ class NativeContractTests(unittest.TestCase):
         self.assertNotIn('init', [c[0] for c in self.commands()])
         self.assertNotIn('delete', [c[0] for c in self.commands()])
         self.assertNotIn('recreate', [c[0] for c in self.commands()])
+    def test_expanded_profile_survives_create_and_start_and_rejects_drift(self):
+        self.cli.config['memory_mb'] = 4096
+        adapter = M.Lifecycle(self.cli, {**PROFILE, 'memory_mb': 4096})
+        self.assertTrue(adapter.create('1')['ready'])
+        init = next(c for c in self.commands() if c[0] == 'init')
+        self.assertEqual(init[init.index('--memory-mb') + 1], '4096')
+        self.assertTrue(adapter.start('1')['ready'])
+        self.cli.config['memory_mb'] = 2048
+        with self.assertRaisesRegex(ValueError, 'different official profile'):
+            adapter.start('1')
     def test_mismatched_existing_config_is_never_migrated(self):
         self.cli.rows['1'] = {'instanceName': 'phone-1', 'state': 'committed'}
         self.cli.config['device_archetype'] = 'pixel-6-pro'
@@ -299,6 +359,13 @@ class LauncherTests(unittest.TestCase):
         code, stdout, stderr = self.main(['run', '1', '--', 'app', 'install', '/tmp/package.apk'])
         self.assertEqual(code, 0, stderr)
         self.assertEqual(json.loads(stdout), {'ok': True, 'nativeCommand': ['app', 'install', '/tmp/package.apk'], 'untouchedField': 'exact-native-reply'})
+    def test_capacity_command_uses_installed_limit_even_after_host_resize(self):
+        self.support = (self.support[0], {**PROFILE, 'memory_mb': 4096})
+        raw = F.capacity_report(memory_total_bytes=4608*1024**2, cpu_count=4, swap_total_bytes=1024**3)
+        with patch.object(F, 'capacity_report', return_value=raw):
+            code, stdout, stderr = self.main(['capacity', '--json'])
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(json.loads(stdout)['recommended_count'], 0)
     def test_native_failure_response_stays_raw_json(self):
         payload = {'ok': False, 'error': 'app_install_failed', 'nativeEvidence': 17}
         self.cli.failure['app'] = (payload, 1)

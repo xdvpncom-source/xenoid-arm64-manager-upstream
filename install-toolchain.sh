@@ -12,6 +12,10 @@ readonly sdk_cli_archive=commandlinetools-linux-15859902_latest.zip
 readonly sdk_cli_sha=4e4c464f145a7512b57d088ac6c278c03c9eea610886b35a5e0804e74eedf583
 readonly rustup_archive_url=https://static.rust-lang.org/rustup/archive/1.29.0/aarch64-unknown-linux-gnu/rustup-init
 readonly rustup_archive_sha=9732d6c5e2a098d3521fca8145d826ae0aaa067ef2385ead08e6feac88fa5792
+# These are the compiler and Android target used by the bundled ARM64 build.
+readonly rust_channel=stable-2026-11-27
+readonly rust_version='rustc 1.100.1 (20ddd0171 2026-11-25)'
+readonly rust_host=aarch64-unknown-linux-gnu
 readonly cargo_ndk_release=4.1.2
 readonly gradle_version=8.7
 readonly gradle_sha=544c35d6bd849ae8a5ed0bcea39ba677dc40f49df7d1835561582da2009b961d
@@ -268,6 +272,26 @@ cargo_ndk_ready() {
     "$rustup_bin" run stable cargo ndk --version 2>/dev/null | grep -Fx "cargo-ndk $cargo_ndk_release" >/dev/null
 }
 
+install_pinned_rust() {
+  # Upstream invokes "rustup run stable" explicitly. Resolve that name in
+  # the private manager home only; never modify a user's registered toolchain.
+  local dir="$rustup_root/toolchains" selected="$rust_channel-$rust_host"
+  local alias_path="$dir/stable-$rust_host"
+  [[ $reuse_rust == 0 && $rustup_root == /root/.cache/rust-build/round2/rustup ]] ||
+    die 'refusing to alter an external Rust installation'
+  [[ ! -L $dir ]] || die 'unexpected Rust toolchains directory'
+  [[ ! -e $alias_path && ! -L $alias_path ]] || die 'existing stable toolchain is incomplete'
+  "$rustup_bin" toolchain install "$rust_channel" --profile minimal --no-self-update --target aarch64-linux-android
+  [[ -d $dir/$selected && ! -L $dir/$selected &&
+     $("$rustup_bin" run "$rust_channel" rustc --version) == "$rust_version" ]] ||
+    die 'unexpected compiler in the pinned Rust distribution'
+  "$rustup_bin" target list --toolchain "$rust_channel" --installed | grep -Fx aarch64-linux-android >/dev/null ||
+    die 'pinned Rust installation is missing the Android target'
+  ln -sT -- "$selected" "$alias_path"
+  [[ $("$rustup_bin" run stable rustc --version) == "$rust_version" ]] ||
+    die 'the stable compiler selector does not match the pinned release'
+}
+
 install_rust() {
   if [[ $reuse_rust == 1 ]]; then
     rustup_bin=$(command -v rustup || true)
@@ -282,7 +306,7 @@ install_rust() {
     RUSTUP_INIT_SKIP_PATH_CHECK=yes "$scratch/rustup-init" -y --no-modify-path --default-toolchain none
   fi
   if ! rust_ready; then
-    "$rustup_bin" toolchain install stable --profile minimal --no-self-update --target aarch64-linux-android
+    install_pinned_rust
   fi
   if ! cargo_ndk_ready; then
     "$rustup_bin" run stable cargo install --locked --version "$cargo_ndk_release" --root "$cargo_root" cargo-ndk
