@@ -205,8 +205,14 @@ class PanelCompatibility(unittest.TestCase):
         previous = compat.PREVIOUS_START_DEPENDENCIES
         second = compat.V102_START_DEPENDENCIES
         third = compat.V103_START_DEPENDENCIES
-        self.assertEqual({name for name in current if current[name] != third[name]},
+        prior = compat.PRIOR_START_DEPENDENCIES
+        upgraded = compat.IN_PLACE_CAPACITY_DEPENDENCIES
+        self.assertEqual({name for name in prior if prior[name] != third[name]},
                          {"official_start_readiness.py"})
+        changed = {"official-host.tar.gz", "upstream_worker.py", "upstream_panel.py"}
+        for new, old in ((current, prior), (upgraded, compat.IN_PLACE_START_DEPENDENCIES)):
+            self.assertEqual(set(new), set(old))
+            self.assertEqual({name for name in new if new[name] != old[name]}, changed)
         self.assertEqual(set(current) - set(previous), {"upstream_input.py", "apk_uninstall.py"})
         self.assertEqual(set(previous), set(second))
 
@@ -222,7 +228,7 @@ class PanelCompatibility(unittest.TestCase):
         in_place = compat.IN_PLACE_START_DEPENDENCIES
         self.assertEqual(in_place, {**previous, 'official_start_readiness.py':
                                    current['official_start_readiness.py']})
-        releases = (current, in_place, compat.SHELL_RETRY_DEPENDENCIES,
+        releases = (current, upgraded, prior, in_place, compat.SHELL_RETRY_DEPENDENCIES,
                     compat.IN_PLACE_SHELL_RETRY_DEPENDENCIES, compat.DEPLOY_RETRY_DEPENDENCIES,
                     compat.IN_PLACE_DEPLOY_RETRY_DEPENDENCIES,
                     compat.FIRST_RECOVERY_DEPENDENCIES, third, second, previous)
@@ -231,12 +237,13 @@ class PanelCompatibility(unittest.TestCase):
             for name in pins:
                 with self.subTest(name=name), self.assertRaisesRegex(RuntimeError, 'dependency_changed'):
                     run({**pins, name: "0" * 64})
-        for old in releases[1:]:
-            for name in old:
-                mixed = {**current, name: old[name]}
-                if mixed not in releases:
-                    with self.subTest(name=name), self.assertRaisesRegex(RuntimeError, 'dependency_changed'):
-                        run(mixed)
+        for new in (current, upgraded):
+            for old in releases:
+                for name in new.keys() & old.keys():
+                    mixed = {**new, name: old[name]}
+                    if mixed not in releases:
+                        with self.subTest(name=name), self.assertRaisesRegex(RuntimeError, 'dependency_changed'):
+                            run(mixed)
         with self.assertRaisesRegex(RuntimeError, 'dependency_changed'):
             run({**previous, 'official-host.tar.gz': second['official-host.tar.gz']})
 
