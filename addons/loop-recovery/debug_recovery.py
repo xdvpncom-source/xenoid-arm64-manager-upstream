@@ -55,6 +55,37 @@ def _startup_failure(db, row):
             and any(row["detail"].endswith(" (" + code + ")") for code in START_ERRORS))
 
 
+def _needs_fresh_start(db, row, depth):
+    """Two script-only replacements can return to the same blocked foreground."""
+    if (depth != MAX_RECOVERIES or row["state"] != "failed" or row["repeat_count"] <= 0
+            or row["iteration"] != row["repeat_count"]):
+        return False
+    run = row["run_id"]
+    for level in range(depth, 0, -1):
+        result = db.execute("""SELECT x.parent,r.iteration,r.detail FROM qa_debug_recovery x
+            JOIN device_script_runs r ON r.run_id=x.child
+            WHERE x.child=? AND x.depth=? AND x.remaining=r.repeat_count
+            AND r.host_id=? AND r.device_id=? AND r.instance_id=? AND r.resource_tag=?
+            AND r.startup_container_id=? AND r.assigned_apk=? AND r.version=87
+            AND r.iteration=r.repeat_count AND r.iteration>0 AND r.desired='run'
+            AND r.phase='done' AND r.state='failed'
+            AND NOT EXISTS (SELECT 1 FROM panel_start_readiness p WHERE p.run_id=x.child)""",
+            (run, level, row["host_id"], row["device_id"], row["instance_id"],
+             row["resource_tag"], row["startup_container_id"], row["assigned_apk"])).fetchone()
+        if not result:
+            return False
+        parent, n, detail = result
+        if detail != f"Iteration {n} failed; configured attempt count exhausted":
+            return False
+        last = db.execute("""SELECT level,message FROM device_script_events WHERE run_id=?
+            AND iteration=? ORDER BY id DESC LIMIT 2""", (run, n)).fetchall()
+        if [tuple(event) for event in last] != [
+                ("error", detail), ("output", "QA attempt failed: Connect unavailable in the verified foreground")]:
+            return False
+        run = parent
+    return True
+
+
 def _missing_attempt(db, row):
     # A worker may finish its last iteration after an earlier EX_TEMPFAIL.
     # This is a cheap hint only. The worker must prove every iteration.
@@ -106,7 +137,9 @@ class Recovery:
         if row["repeat_count"] and not 0 <= row["iteration"] <= row["repeat_count"]:
             return False
         age = datetime.now(timezone.utc) - datetime.fromisoformat(row["updated_at"])
-        if not 0 <= age.total_seconds() <= FRESH_SECONDS or _depth(db, row["run_id"]) >= MAX_RECOVERIES:
+        depth = _depth(db, row["run_id"])
+        if (not 0 <= age.total_seconds() <= FRESH_SECONDS
+                or depth >= MAX_RECOVERIES and not _needs_fresh_start(db, row, depth)):
             return False
         apk = json.loads(row["assigned_apk"])
         options = json.loads(row["execution_options"])
@@ -190,10 +223,13 @@ class Recovery:
         require(not startup or remaining == limit, "bad_start_count")
         require(prior["state"] != "completed" or remaining < limit, "no_completion_proof")
         depth = _depth(db, prior["run_id"]) + 1
-        require(depth <= MAX_RECOVERIES, "retry_limit")
+        # current() has rechecked both failed runs in this transaction. One
+        # final normal Start is allowed. Its child cannot recurse.
+        require(depth <= MAX_RECOVERIES + 1, "retry_limit")
+        prepare = startup or depth == MAX_RECOVERIES + 1
         assignments = []
         require(self.panel._queue_shared(db, prior["host_id"], [device], revision, explicit=True,
-                assignments=assignments, manual_restart=startup) == 1 and len(assignments) == 1, "not_queued")
+                assignments=assignments, manual_restart=prepare) == 1 and len(assignments) == 1, "not_queued")
         child = assignments[0]["run_id"]
         require(child != prior["run_id"], "duplicate_run")
         # Script defaults are applied by _queue_shared. Override only this
@@ -204,7 +240,7 @@ class Recovery:
         after = db.execute("SELECT * FROM device_script_runs WHERE run_id=?", (child,)).fetchone()
         require(result.rowcount == 1 and self.same_assignment({**prior, "repeat_count": remaining}, after),
                 "options_changed")
-        if startup:
+        if prepare:
             self.ds.readiness.remember(db, assignments)
         db.execute("""CREATE TABLE IF NOT EXISTS qa_debug_recovery(
             child TEXT PRIMARY KEY, parent TEXT NOT NULL UNIQUE, depth INTEGER NOT NULL,

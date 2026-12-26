@@ -10,7 +10,7 @@ The official controller can resume the pinned debug workflow on the matching deb
 
 * A known preparation failure before dispatch goes through the normal Start readiness checks again. A failure after dispatch requires an idle worker and verified device, app and worker history. A manual Stop, a disabled revision, permission or license refusal, ambiguous history or an active worker blocks recovery.
 * A finite job requests a number of successful iterations. A retryable failed attempt consumes a worker slot, so an otherwise completed job can still owe iterations. A replacement gets only the deficit, even when the script default differs. A fully successful job stays complete. An unlimited job stays unlimited.
-* Only current failures or incomplete results from the last 15 minutes qualify. Each original job can have up to two replacements. The controller records each parent and child in `qa_debug_recovery` in the same transaction that queues the replacement. No changes are made to shared defaults. Use `--preview` to validate and roll back queue changes.
+* Only current failures or incomplete results from the last 15 minutes qualify. Each original job can have up to two replacements. If both were script-only retries that exhausted their finite budgets with the same verified foreground connection failure, the controller allows one final normal Android Start for the deficit. It never retries that last replacement. The controller records each parent and child in `qa_debug_recovery` in the transaction that queues the replacement. Shared defaults stay unchanged. Use `--preview` to validate and roll back queue changes.
 
 ## Earlier workflows
 

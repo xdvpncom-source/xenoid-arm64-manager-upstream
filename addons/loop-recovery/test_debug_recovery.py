@@ -23,7 +23,7 @@ class DebugRecoveryTests(unittest.TestCase):
         db.executescript("""
             CREATE TABLE hosts(id INTEGER, host_key_fingerprint TEXT);
             INSERT INTO hosts VALUES (22, 'pin');
-            CREATE TABLE device_script_events(run_id, level, iteration, message);
+            CREATE TABLE device_script_events(run_id, level, iteration, message, id INTEGER PRIMARY KEY);
             CREATE TABLE panel_start_readiness(run_id, step);
         """)
         self.base = dict(run_id="initial", host_id=22, device_id=6, version=87, script_id=8,
@@ -67,7 +67,7 @@ class DebugRecoveryTests(unittest.TestCase):
     def submit(self, db, host, devices, revision, *, explicit, assignments, manual_restart):
         old = self.current()
         self.assertTrue(explicit)
-        self.assertEqual(manual_restart, old["iteration"] == 0)
+        self.assertEqual(manual_restart, old["iteration"] == 0 or getattr(self, "expect_start", False))
         db.execute("UPDATE device_script_runs SET is_current=0 WHERE is_current=1")
         new = dict(old, run_id=old["run_id"] + "x", phase="new", state="queued",
                    repeat_count=3, iteration=0, cursor=0, detail="", identity_container_id=None)
@@ -98,7 +98,7 @@ class DebugRecoveryTests(unittest.TestCase):
         row = self.update(state="completed", iteration=10, detail="")
         self.assertFalse(self.ctl.allowed(self.db, row))
         with self.db:
-            self.db.execute("INSERT INTO device_script_events VALUES ('initial','error',3,?)",
+            self.db.execute("INSERT INTO device_script_events VALUES ('initial','error',3,?,NULL)",
                             ("Iteration 3 failed (retry requested); next attempt in 10s",))
         self.ctl.inspect.return_value = None
         self.assertEqual(self.ctl.check(row), "complete")
@@ -116,6 +116,33 @@ class DebugRecoveryTests(unittest.TestCase):
         self.assertEqual(self.current()["repeat_count"], 10)
         self.ds.readiness.remember.assert_called_once()
         self.ctl.inspect.assert_not_called()
+
+    def test_one_fresh_start_after_two_verified_foreground_failures(self):
+        self.assertEqual(self.ctl.check(self.base), "debug_queued")
+        for depth in (1, 2, 3):
+            n = self.current()["repeat_count"]
+            detail = f"Iteration {n} failed; configured attempt count exhausted"
+            row = self.update(state="failed", phase="done", detail=detail,
+                              iteration=n, identity_container_id="a"*64)
+            self.ctl.inspect.return_value = 1
+            if depth == 2:
+                self.assertFalse(self.ctl.allowed(self.db, row))
+                self.expect_start = True
+            with self.db:
+                for level, msg in (("output", "QA attempt failed: Connect unavailable in the verified foreground"),
+                                   ("error", detail)):
+                    self.db.execute("INSERT INTO device_script_events VALUES (?,?,?,?,NULL)",
+                                    (row["run_id"], level, n, msg))
+            if depth == 2:
+                self.assertTrue(self.ctl.allowed(self.db, row))
+                self.assertFalse(self.ctl.allowed(self.db, dict(row, desired="stop")))
+                with self.db:
+                    self.db.execute("INSERT INTO panel_start_readiness VALUES (?, 'ready')", (row["run_id"],))
+                    self.assertFalse(self.ctl.allowed(self.db, row))
+                    self.db.execute("DELETE FROM panel_start_readiness")
+            self.assertEqual(self.ctl.check(row), "debug_queued" if depth < 3 else "debug_deferred assignment_changed")
+        self.ds.readiness.remember.assert_called_once()
+        self.assertEqual(self.current()["repeat_count"], 1)
 
     def test_reject_unsafe_results(self):
         for changed in (dict(desired="stop"), dict(state="stopped"), dict(phase="new"), dict(is_current=0),
