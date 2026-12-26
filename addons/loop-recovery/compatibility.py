@@ -13,7 +13,9 @@ NATIVE_OWNER_API = "3ed606deb9ba95f01a1d3f470c21715fa5acafa2d61dbb322545bce010da
 CURRENT_WORKFLOW = "fba683a41ba79ff42ddf7750ef2e120e91719ff97d12a4e1908e1561f0986e91"
 PREVIOUS_ADAPTIVE_WORKFLOW = "eec2926c9dfce102d16e82968e44b3247101fda6b1b1315ff0b4c4f7ddb20cb5"
 ADAPTIVE_WORKFLOW = "b74af34aabae15ce56a9223788972b2db7258db28d0fbdae058a52e5de731c2a"
+DEBUG_WORKFLOW = "088a30b9ca9135e047dd774db5bdf6255d4fa2ffb45d8295b8d07207a92a9cb8"
 WORKFLOWS = frozenset((
+    DEBUG_WORKFLOW,
     "e061ca0dd00806f88f87afa86363c2469d1f871003b98eac03eb697ffd7b3a0e",
     "77009c66d29d0c250b95a0804ec2c2063e3bad479cab8fd5050e18d26452d2aa",
     CURRENT_WORKFLOW,
@@ -26,6 +28,7 @@ START_MODULE = "a5feb661b794d0610b1d9b38730e71e22f1a1cccea621ab1a7fed773ec2a516e
 # immutable module it imports must also match its reviewed generated content.
 # Manual Start on the official bridge with the verified prebuilt host bundle.
 OFFICIAL_START_API = "67f5f83af39bed59f21f856d8fb9d1d8afd4767efa7b61165ae33962b265099d"
+STOP_INTENT_API = "7c128a0bd654c2b76dc3f10cbeeb4c5669f18202a0bd108db97b7f3c2e82b968"
 PREVIOUS_START_DEPENDENCIES = {
     "jobs.py": "ebdec4db5ef21962b8070ac82564300257f0ca2575230a4d3c74e53216fdde25",
     "upstream_panel.py": "fd208279ff888de7e7938a6125792b2c553f4fca596f555d367d3d6747131894",
@@ -115,7 +118,13 @@ IN_PLACE_RECOVERY_DEPENDENCIES = {
     **IN_PLACE_BOOT_RECOVERY_DEPENDENCIES,
     "official_start_readiness.py": OFFICIAL_START_DEPENDENCIES["official_start_readiness.py"],
 }
+# The Stop-aware deployment includes both helpers on existing panels as well.
+IN_PLACE_STOP_DEPENDENCIES = {
+    **IN_PLACE_RECOVERY_DEPENDENCIES,
+    **{key: OFFICIAL_START_DEPENDENCIES[key] for key in ("upstream_input.py", "apk_uninstall.py")},
+}
 TRUSTED_PANEL_APIS = {
+    STOP_INTENT_API: OFFICIAL_START_DEPENDENCIES,
     OFFICIAL_START_API: OFFICIAL_START_DEPENDENCIES,
     BASE_API: {},
     START_API: {"panel_start_readiness_" + START_MODULE + ".py": START_MODULE},
@@ -157,6 +166,8 @@ def validate_panel(panel, *, owner=0):
     need(reader == READER, "reader_changed")
     actual = {"qa_ui_reader.py": reader}
     variants = [TRUSTED_PANEL_APIS[controller]]
+    if controller == STOP_INTENT_API:
+        variants.append(IN_PLACE_STOP_DEPENDENCIES)
     if controller == OFFICIAL_START_API:
         variants.extend([IN_PLACE_RECOVERY_DEPENDENCIES, BOOT_RECOVERY_DEPENDENCIES,
                          IN_PLACE_BOOT_RECOVERY_DEPENDENCIES, CAPACITY_DEPENDENCIES,

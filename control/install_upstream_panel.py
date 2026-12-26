@@ -30,6 +30,7 @@ HOST = BOOT + ('control/build_seed.py', 'install.sh', 'install-toolchain.sh', 'p
 RECOVERY = tuple('addons/loop-recovery/' + name for name in (
     'README.md', 'SHA256SUMS', 'install.sh', 'controller.py', 'compatibility.py',
     'host.py', 'orphan_app.py', 'play.py', 'sleep_token.py',
+    'debug_attempts.py', 'debug_host.py', 'debug_recovery.py',
     'xenoid-qa-recovery.service', 'xenoid-qa-recovery.timer'))
 RELEASE = HOST + tuple('control/' + x for x in HELPERS if x != 'build_seed.py') + ('install-controller.sh', 'control/install_upstream_panel.py',
                   'control/upstream_panel.py', 'control/upstream_worker.py',
@@ -174,6 +175,25 @@ def has_manual_start(scripts):
     return True
 
 
+def persist_stop_intent(scripts):
+    """Keep operator Stop visible between a terminal result and a recovery pass."""
+    # Internal replacement requests must not suppress a new manual Start.
+    terminal = ("UPDATE device_script_runs SET desired='stop' WHERE is_current=1 "
+                "AND shared_app=1 AND version=87 AND desired='run' AND phase='done' "
+                "AND state IN ('failed','completed')")
+    disable = '            db.execute("UPDATE device_script_shared SET enabled=0 WHERE id=1")'
+    scripts = once(scripts, disable, disable + '\n            db.execute("' + terminal + '")')
+    start = scripts.index('    def stop(self, data):')
+    end = scripts.index('\n    def ', start + 5)
+    stop = scripts[start:end]
+    stop = once(stop, '            if fleet_wide:\n',
+                '            if fleet_wide:\n                db.execute("' + terminal + '")\n')
+    point = '                self._request_stop(db, row)'
+    stop = once(stop, point, '                db.execute("' + terminal +
+                ' AND run_id=?", (row["run_id"],))\n' + point)
+    return scripts[:start] + stop + scripts[end:]
+
+
 def build(originals, converter):
     need(converter.count(EDGE.encode()) == 1, 'Unexpected thumbnail converter')
     jobs = once(originals['jobs.py'].decode(), OPERATE, OPERATE + ROUTE)
@@ -198,6 +218,8 @@ def build(originals, converter):
     has_readiness = has_manual_start(scripts)
     if has_readiness:
         scripts = once(scripts, READINESS_IMPORT, 'import official_start_readiness as readiness')
+        if '    def stop(self, data):' in scripts:
+            scripts = persist_stop_intent(scripts)
     files = {'jobs.py': jobs.encode(), 'preview_remote.py': preview.encode(), 'device_scripts.py': scripts.encode(),
              'upstream_worker.py': read(ROOT/'control/upstream_worker.py'),
              'upstream_regeneration.py': read(ROOT/'control/upstream_regeneration.py'),

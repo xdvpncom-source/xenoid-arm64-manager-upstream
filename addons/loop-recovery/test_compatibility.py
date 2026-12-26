@@ -169,6 +169,7 @@ class PanelCompatibility(unittest.TestCase):
 
     def test_reviewed_real_api_variants_have_exact_expected_dependencies(self):
         expected = {
+            compat.STOP_INTENT_API: compat.OFFICIAL_START_DEPENDENCIES,
             compat.OFFICIAL_START_API: compat.OFFICIAL_START_DEPENDENCIES,
             compat.BASE_API: {},
             compat.START_API: {

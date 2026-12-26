@@ -1,4 +1,4 @@
-"""Recover only attested, requested, repeating QA assignments on this panel."""
+"""Recover eligible QA assignments while retaining panel intent and device ownership."""
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import hashlib
@@ -9,6 +9,7 @@ import re
 import sys
 
 import compatibility
+import debug_recovery
 
 ROOT = Path(__file__).resolve().parent
 PANEL = Path("/opt/xenoid-fleet-panel/current")
@@ -44,12 +45,13 @@ def same_assignment(old, new):
     return all(old[k] == new[k] for k in SAME)
 
 
-def assignment(db, panel, row):
+def assignment(db, panel, row, *, debug=False):
     revision = panel._shared(db)
     if not (revision and revision["enabled"] and revision["version"] == row["version"]
-            and revision["script_id"] == row["script_id"]
-            and hashlib.sha256(panel.storage.vault.decrypt(revision["source"])).hexdigest()
-            in compatibility.WORKFLOWS):
+            and revision["script_id"] == row["script_id"]):
+        return None
+    digest = hashlib.sha256(panel.storage.vault.decrypt(revision["source"])).hexdigest()
+    if digest not in compatibility.WORKFLOWS or debug != (digest == compatibility.DEBUG_WORKFLOW):
         return None
     h = db.execute("SELECT devices,host_key_fingerprint FROM hosts WHERE installed=1 AND id=?",
                    (row["host_id"],)).fetchone()
@@ -59,7 +61,8 @@ def assignment(db, panel, row):
     if len(devices) != 1 or not panel._eligible_runtime(devices[0]):
         return None
     d = devices[0]
-    if (d["container_id"] != row["identity_container_id"]
+    expected = row["startup_container_id"] if debug else row["identity_container_id"]
+    if (d["container_id"] != expected
             or any(d[k] != row[k] for k in ("instance_id", "resource_tag"))):
         return None
     return revision, d
@@ -210,7 +213,7 @@ except Exception as exc:
 
 def main(preview=False, terminal_only=False):
     need(os.geteuid() == STATE.stat().st_uid != 0, "run_as_panel_user")
-    compatibility.validate_panel(PANEL)
+    verified = compatibility.validate_panel(PANEL)
     sys.path.insert(0, str(PANEL))
     import device_scripts as ds
     import storage
@@ -228,8 +231,10 @@ def main(preview=False, terminal_only=False):
             self.storage = Existing()
 
     panel = Queue()
+    debug = debug_recovery.Recovery(panel, assignment, same_assignment, ds, remote)
     with panel.storage.connection() as db:
         work = list(candidates(db, panel, terminal_only=terminal_only or preview))
+        finite = list(debug.candidates(db)) if debug_recovery.supported(verified) else []
 
     def check(row):
         try:
@@ -253,6 +258,8 @@ def main(preview=False, terminal_only=False):
 
     with ThreadPoolExecutor(max_workers=5) as pool:
         list(pool.map(check, work))
+        for row, result in zip(finite, pool.map(lambda row: debug.check(row, preview=preview), finite)):
+            print(row["host_id"], row["device_id"], result, flush=True)
 
 
 if __name__ == "__main__":
