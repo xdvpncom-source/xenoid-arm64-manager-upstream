@@ -1,0 +1,30 @@
+[Unit]
+Description=Xenoid Fleet SSH controller
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=xenoid-fleetctl
+Group=xenoid-fleet-control
+WorkingDirectory=/opt/xenoid-fleet-panel/current
+Environment=FLEET_CONTROL_DATA=/var/lib/xenoid-fleet-control
+Environment=FLEET_CONTROL_SOCKET=/run/xenoid-fleet-control/control.sock
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/xenoid-fleet-panel/current/venv/bin/python /opt/xenoid-fleet-panel/current/controller.py
+StateDirectory=xenoid-fleet-control
+StateDirectoryMode=0700
+RuntimeDirectory=xenoid-fleet-control
+RuntimeDirectoryMode=0750
+UMask=0077
+Restart=on-failure
+RestartSec=2s
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectHome=true
+ProtectSystem=strict
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

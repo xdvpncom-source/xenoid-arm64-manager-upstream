@@ -1,0 +1,20 @@
+[Unit]
+Description=HTTPS endpoint for the Xenoid Fleet panel
+After=network.target xenoid-fleet-panel.service
+Wants=xenoid-fleet-panel.service
+
+[Service]
+Type=simple
+RuntimeDirectory=xenoid-fleet-https
+ExecStartPre=/usr/sbin/nginx -t -q -c /etc/xenoid-fleet-panel/nginx.conf
+ExecStart=/usr/sbin/nginx -c /etc/xenoid-fleet-panel/nginx.conf -g "daemon off;"
+ExecReload=/bin/kill -HUP $MAINPID
+KillSignal=SIGQUIT
+Restart=on-failure
+RestartSec=3
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

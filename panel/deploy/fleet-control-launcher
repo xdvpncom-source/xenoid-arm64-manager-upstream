@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+current=/opt/xenoid-fleet-panel/current
+exec "$current/venv/bin/python" "$current/fleet-control" "$@"

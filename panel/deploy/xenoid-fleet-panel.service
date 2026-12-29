@@ -1,0 +1,31 @@
+[Unit]
+Description=Xenoid Fleet web panel
+Wants=xenoid-fleet-control.service
+After=xenoid-fleet-control.service
+
+[Service]
+Type=simple
+User=xenoid-fleetweb
+Group=xenoid-fleetweb
+SupplementaryGroups=xenoid-fleet-control
+WorkingDirectory=/opt/xenoid-fleet-panel/current
+Environment=FLEET_PANEL_DATA=/var/lib/xenoid-fleet-panel-web
+Environment=FLEET_PANEL_ADMIN_PASSWORD_FILE=/etc/xenoid-fleet-panel/admin-password
+Environment=FLEET_PANEL_CONTROL_CLI=/usr/local/bin/fleet-control
+Environment=FLEET_PANEL_SECURE_COOKIES=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/xenoid-fleet-panel/current/venv/bin/waitress-serve --listen=127.0.0.1:8789 --threads=12 app:app
+StateDirectory=xenoid-fleet-panel-web
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+RestartSec=2s
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectHome=true
+ProtectSystem=strict
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

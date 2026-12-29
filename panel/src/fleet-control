@@ -1,0 +1,558 @@
+#!/usr/bin/env python3
+"""Manage registered Xenoid hosts through the standalone local controller."""
+
+import argparse
+import base64
+import getpass
+import json
+import os
+import stat
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from apks import upload_metadata
+from control_wire import ControlError, PROXY_SOURCE_LIMIT, REQUEST_LIMIT, decode, request
+
+
+def send_json(payload):
+    print(json.dumps(payload, ensure_ascii=False, indent=2), flush=True)
+
+
+def count_argument(value):
+    if value == "auto":
+        return value
+    try:
+        result = int(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("Use auto or an integer device count") from error
+    if not 0 <= result <= 100:
+        raise argparse.ArgumentTypeError("Use auto or a device count from 0 to 100")
+    return result
+
+
+def machine():
+    try:
+        body = sys.stdin.buffer.read(REQUEST_LIMIT + 1)
+        if len(body) > REQUEST_LIMIT:
+            raise ControlError("CLI request exceeded its size limit", 413)
+        packet = decode(body)
+        method, parameters = packet.get("method"), packet.get("parameters", {})
+        result = request(method, parameters)
+    except ControlError as error:
+        send_json({"ok": False, "error": str(error), "status": error.status})
+        return 1
+    if isinstance(result, bytes):
+        send_json({"ok": True, "type": "png", "image": base64.b64encode(result).decode()})
+    else:
+        send_json({"ok": True, "result": result})
+    return 0
+
+
+def ids(selector):
+    try:
+        values = [int(value) for value in selector.split(",")]
+    except ValueError as error:
+        raise ControlError("Expected a comma-separated list of positive IDs", 400) from error
+    if any(value < 1 for value in values) or len(set(values)) != len(values):
+        raise ControlError("Expected unique, positive numeric IDs", 400)
+    return values
+
+
+def hosts(selector):
+    if selector == "all":
+        return [host["id"] for host in request("server.list", {})["hosts"]]
+    return ids(selector)
+
+
+def selected_hosts(selector):
+    if selector == "all":
+        return request("server.list", {})["hosts"]
+    requested = ids(selector)
+    inventory = {host["id"]: host for host in request("server.list", {})["hosts"]}
+    if missing := set(requested) - inventory.keys():
+        raise ControlError("Unknown registered host ID: " + ", ".join(map(str, sorted(missing))), 404)
+    return [inventory[identifier] for identifier in requested]
+
+
+def prompt_password(from_stdin):
+    if from_stdin:
+        password = sys.stdin.readline().rstrip("\r\n")
+    else:
+        if not sys.stdin.isatty():
+            raise ControlError("Use --password-stdin when no interactive terminal is available", 400)
+        password = getpass.getpass("SSH password: ")
+    if not password:
+        raise ControlError("SSH password is empty", 400)
+    return password
+
+
+def credentials(args, edit=False):
+    if args.identity_stdin or args.identity_file:
+        try:
+            if args.identity_stdin:
+                key = sys.stdin.read(65_537)
+            else:
+                with Path(args.identity_file).open(encoding="ascii") as stream:
+                    key = stream.read(65_537)
+        except UnicodeError as error:
+            raise ControlError("SSH identity must be OpenSSH or PEM text", 400) from error
+        if not key.strip() or len(key) > 65_536:
+            raise ControlError("SSH identity is empty or too large", 400)
+        secret = {"identity": key}
+        if args.prompt_key_passphrase:
+            if not sys.stdin.isatty():
+                raise ControlError("Use --identity-file with a terminal when prompting for a passphrase", 400)
+            secret["identity_passphrase"] = getpass.getpass("SSH key passphrase: ")
+        return secret
+    if args.prompt_key_passphrase:
+        raise ControlError("Specify an SSH private key when prompting for its passphrase", 400)
+    if not edit or args.password_stdin or args.change_password:
+        return {"password": prompt_password(args.password_stdin)}
+    return {}
+
+
+def job_wait(job_id, output_json=False, interval=1.0):
+    seen = ""
+    while True:
+        result = request("job.show", {"job_id": job_id})["job"]
+        output = result.get("output", "")
+        if not output_json and output != seen:
+            print(output[len(seen):] if output.startswith(seen) else output, end="", flush=True)
+            seen = output
+        if result["status"] not in {"queued", "running"}:
+            if output_json:
+                send_json(result)
+            else:
+                print(f"Job {job_id}: {result['status']}", flush=True)
+            return 0 if result["status"] == "succeeded" else 1
+        time.sleep(interval)
+
+
+def submit(args, action, parameters):
+    payload = {"action": action, "host_ids": hosts(args.server), **parameters}
+    job = request("job.submit", payload)["job"]
+    if args.wait:
+        return job_wait(job["id"], args.json)
+    if args.json:
+        send_json(job)
+    else:
+        print(f"Job {job['id']} queued")
+    return 0
+
+
+def job_options(parser, server=True):
+    if server:
+        parser.add_argument("--server", default="all", metavar="ID[,ID...]|all")
+    parser.add_argument("--wait", action="store_true", help="Follow the job to completion and return its result")
+
+
+def script_commands(scope):
+    script = scope.add_parser("script", help="Version and schedule per-device Python or Bash scripts")
+    modes = script.add_subparsers(dest="operation", required=True)
+    modes.add_parser("list", help="List saved scripts")
+    get = modes.add_parser("show", help="Read a saved version and its source")
+    get.add_argument("script_id", type=int)
+    get.add_argument("--version", type=int)
+    save = modes.add_parser("save", help="Create a script or save a new version")
+    save.add_argument("name")
+    save.add_argument("--language", choices=("python", "bash"), default="python")
+    save.add_argument("--file", required=True, metavar="PATH|-", help="UTF-8 source file or standard input")
+    save.add_argument("--id", dest="script_id", type=int, help="Save a revision of this script")
+    save.add_argument("--base-version", type=int, help="Refuse a concurrent version change")
+    modes.add_parser("remove", help="Remove a saved script").add_argument("script_id", type=int)
+    start = modes.add_parser("start", help="Start a version on selected devices or across the fleet")
+    start.add_argument("script_id", type=int)
+    start.add_argument("--version", type=int)
+    start.add_argument("--repeat", dest="repeat_count", type=int, default=1, help="Iterations; 0 repeats until stopped")
+    start.add_argument("--initial-delay", type=int, default=0, metavar="SECONDS")
+    start.add_argument("--interval", type=int, default=10, metavar="SECONDS")
+    start.add_argument("--timeout", type=int, metavar="SECONDS", help="Override the script's default maximum duration per iteration")
+    stop = modes.add_parser("stop", help="Stop selected devices' scripts or all active assignments")
+    for command in (start, stop):
+        scope = command.add_mutually_exclusive_group(required=True)
+        scope.add_argument("--target", action="append", metavar="HOST_ID:DEVICE_ID[,DEVICE_ID...]",
+                           help="Repeat to select devices on additional servers")
+        scope.add_argument("--all", action="store_true", help="All registered devices" if command is start
+                           else "All active script assignments across all servers")
+    status = modes.add_parser("status", help="Show the current per-device assignments")
+    logs = modes.add_parser("logs", help="Read the combined or filtered script event log")
+    for command in (status, logs):
+        command.add_argument("--server", dest="host_id", type=int)
+        command.add_argument("--device", dest="device_id", type=int)
+        command.add_argument("--script", dest="script_id", type=int)
+    logs.add_argument("--run-id")
+    logs.add_argument("--after", type=int, help="Resume after this global event ID")
+    logs.add_argument("--limit", type=int, default=100)
+    logs.add_argument("--follow", "-f", action="store_true", help="Stream new events until interrupted")
+
+
+def server_fields(parser, edit=False):
+    parser.add_argument("--name")
+    parser.add_argument("--port", type=int)
+    parser.add_argument("--username")
+    parser.add_argument("--host-key-fingerprint")
+    authentication = parser.add_mutually_exclusive_group()
+    authentication.add_argument("--password-stdin", action="store_true", help="Read SSH password as a single line from standard input")
+    authentication.add_argument("--identity-stdin", action="store_true", help="Read the SSH private key from standard input")
+    authentication.add_argument("--identity-file", metavar="PATH", help="Read the SSH private key from a local file")
+    if edit:
+        authentication.add_argument("--change-password", action="store_true", help="Prompt for a new SSH password")
+    parser.add_argument("--prompt-key-passphrase", action="store_true", help="Prompt for the private key's passphrase")
+
+
+def parser_tree():
+    root = argparse.ArgumentParser(prog="fleet-control", description=__doc__)
+    root.add_argument("--socket", help="Override the local Unix controller socket path")
+    root.add_argument("--json", action="store_true", help="Print structured JSON")
+    scope = root.add_subparsers(dest="scope", required=True)
+    script_commands(scope)
+    scope.add_parser("status", help="Show the local controller status")
+    scope.add_parser("rpc", help="Consume one JSON request on stdin and write one response on stdout")
+
+    server = scope.add_parser("server", help="Register, inspect, install, and remove SSH hosts")
+    modes = server.add_subparsers(dest="operation", required=True)
+    modes.add_parser("list", help="Show registered hosts from the local inventory")
+    add = modes.add_parser("add", help="Register a host and queue the published installer if needed")
+    add.add_argument("hostname")
+    server_fields(add)
+    add.add_argument("--device-count", type=count_argument, default="auto", help="auto uses reserved host capacity; a number explicitly overrides it")
+    job_options(add, server=False)
+    edit = modes.add_parser("edit", help="Change stored SSH host details")
+    edit.add_argument("host_id", type=int)
+    edit.add_argument("--hostname")
+    server_fields(edit, edit=True)
+    remove = modes.add_parser("remove", help="Remove the local registration")
+    remove.add_argument("host_id", type=int)
+    job_options(modes.add_parser("check", help="Check SSH and refresh status"))
+    install = modes.add_parser("install", help="Run the published installer where Fleet is absent")
+    install.add_argument("--device-count", type=count_argument, default="auto")
+    job_options(install)
+    job_options(modes.add_parser("chrome-baseline", help="Stage the private panel Chrome and Trichrome bundle"))
+
+    device = scope.add_parser("device", help="List, control, and capture Android devices")
+    modes = device.add_subparsers(dest="operation", required=True)
+    listing = modes.add_parser("list", help="Show cached device inventory")
+    listing.add_argument("--server", default="all", metavar="ID[,ID...]|all")
+    job_options(modes.add_parser("refresh", help="Refresh inventory using the native Fleet CLI"))
+    for action in ("create", "delete", "start", "stop", "run"):
+        sub = modes.add_parser(action, help=f"Queue device {action} through the native Xenoid CLI")
+        job_options(sub)
+        sub.add_argument("--devices", default="all", metavar="ID[,ID...]|all")
+        if action == "create":
+            sub.add_argument("--count", type=count_argument, help="auto uses reserved capacity; a number ensures IDs 1 through N")
+            sub.add_argument("--profile", metavar="REMOTE_JSON_PATH")
+        if action == "delete":
+            confirmation = sub.add_mutually_exclusive_group(required=True)
+            confirmation.add_argument("--yes", action="store_true", help="Confirm actual deletion")
+            confirmation.add_argument("--dry-run", action="store_true", help="Preview deletion")
+        if action == "run":
+            sub.add_argument("command", nargs=argparse.REMAINDER, help="Xenoid arguments following --")
+    capture = modes.add_parser("screenshot", help="Capture one Android PNG")
+    capture.add_argument("host_id", type=int)
+    capture.add_argument("device_id", type=int)
+    capture.add_argument("--output", "-o", default="-", metavar="FILE", help="Use - for binary stdout")
+    live = modes.add_parser("live", help="Collect consecutive PNG frames in a directory")
+    live.add_argument("host_id", type=int)
+    live.add_argument("device_id", type=int)
+    live.add_argument("--output", "-o", required=True, metavar="DIRECTORY")
+    live.add_argument("--frames", type=int, default=30)
+    live.add_argument("--interval", type=float, default=2.5)
+
+    apk = scope.add_parser("apk", help="Upload APKs and deploy them through the native Xenoid CLI")
+    apk_modes = apk.add_subparsers(dest="operation", required=True)
+    apk_modes.add_parser("list", help="Show uploaded APKs and their latest deployment targets")
+    upload = apk_modes.add_parser("upload", help="Store an APK from a file or raw standard input")
+    upload.add_argument("source", metavar="PATH|-")
+    upload.add_argument("--name", help="Stored APK filename (required for stdin)")
+    upload.add_argument("--size", type=int, help="Exact byte count for stdin")
+    deploy = apk_modes.add_parser("deploy", help="Queue native app install for selected devices or a percentage of the fleet")
+    deploy.add_argument("apk_id", type=int)
+    selection = deploy.add_mutually_exclusive_group(required=True)
+    selection.add_argument("--percent", type=int)
+    selection.add_argument("--target", action="append", metavar="HOST_ID:DEVICE_ID[,DEVICE_ID...]",
+                           help="Repeat to select devices on additional hosts")
+    job_options(deploy, server=False)
+
+    proxy = scope.add_parser("proxy", help="Configure the official Xenoid proxy on managed Android devices")
+    modes = proxy.add_subparsers(dest="operation", required=True)
+    for operation in ("set", "on", "off", "status"):
+        sub = modes.add_parser(operation)
+        job_options(sub)
+        sub.add_argument("--devices", default="all", metavar="ID[,ID...]|all")
+        if operation == "set":
+            source = sub.add_mutually_exclusive_group(required=True)
+            source.add_argument("--source-file", metavar="PATH", help="Read the proxy source from a local text file")
+            source.add_argument("--stdin", action="store_true", help="Read the proxy source from standard input")
+            sub.add_argument("--kind", choices=("endpoint", "uri_list", "clash", "subscription"))
+            sub.add_argument("--name", help="Select this node from the supplied source")
+            for option in ("enable", "udp", "ipv6"):
+                sub.add_argument("--" + option, action=argparse.BooleanOptionalAction, default=True)
+            sub.add_argument("--allow-insecure-http", action="store_true", help="Allow HTTP subscription sources")
+
+    job = scope.add_parser("job", help="Inspect and follow background jobs")
+    modes = job.add_subparsers(dest="operation", required=True)
+    modes.add_parser("list")
+    for action in ("show", "wait", "cancel"):
+        sub = modes.add_parser(action)
+        sub.add_argument("job_id", type=int)
+
+    loop = scope.add_parser("loop", help="Save and run ordered SSH command sequences")
+    modes = loop.add_subparsers(dest="operation", required=True)
+    modes.add_parser("list")
+    add = modes.add_parser("add")
+    add.add_argument("name")
+    add.add_argument("--command", action="append", required=True)
+    add.add_argument("--repeat", type=int, default=1)
+    add.add_argument("--interval", type=int, default=0)
+    add.add_argument("--continue-on-error", action="store_true")
+    run = modes.add_parser("run")
+    run.add_argument("loop_id", type=int)
+    job_options(run)
+    remove = modes.add_parser("remove")
+    remove.add_argument("loop_id", type=int)
+    return root
+
+
+def server_action(args):
+    operation = args.operation
+    if operation == "list":
+        data = request("server.list", {})["hosts"]
+        if args.json:
+            send_json(data)
+        else:
+            for host in data:
+                print(f"{host['id']}\t{host['name']}\t{host['username']}@{host['hostname']}:{host['port']}\t{host['state']}")
+        return 0
+    if operation in {"check", "install", "chrome-baseline"}:
+        parameters = {"device_count": args.device_count} if operation == "install" else {}
+        return submit(args, operation.replace("-", "_"), parameters)
+    if operation == "remove":
+        data = request("server.remove", {"host_id": args.host_id})
+        send_json(data)
+        return 0
+    keys = ("hostname", "name", "username", "port", "host_key_fingerprint")
+    payload = {key: getattr(args, key) for key in keys if getattr(args, key) is not None}
+    if operation == "edit":
+        payload["host_id"] = args.host_id
+        payload.update(credentials(args, edit=True))
+        send_json(request("server.edit", payload))
+        return 0
+    payload["username"] = payload.get("username", "root")
+    payload.update(credentials(args))
+    payload["device_count"] = args.device_count
+    data = request("server.add", payload)
+    if args.wait:
+        return job_wait(data["job"]["id"], args.json)
+    send_json(data)
+    return 0
+
+
+def device_action(args):
+    operation = args.operation
+    if operation == "list":
+        entries = selected_hosts(args.server)
+        if args.json:
+            send_json([{"host_id": host["id"], "devices": host["devices"]} for host in entries])
+        else:
+            for host in entries:
+                for item in host["devices"]:
+                    print(f"{host['id']}\t{item['id']}\t{item['name']}\t{item['status']}\t{item.get('model') or '-'}")
+        return 0
+    if operation == "refresh":
+        return submit(args, "list", {})
+    if operation in {"screenshot", "live"}:
+        parameters = {"host_id": args.host_id, "device_id": args.device_id}
+        if operation == "screenshot":
+            data = request("device.screenshot", parameters)
+            if args.output == "-":
+                sys.stdout.buffer.write(data)
+            else:
+                Path(args.output).write_bytes(data)
+            return 0
+        if not 1 <= args.frames <= 3600 or not 1 <= args.interval <= 60:
+            raise ControlError("Live capture requires 1 to 3600 frames at intervals of 1 to 60 seconds", 400)
+        directory = Path(args.output)
+        directory.mkdir(parents=True, exist_ok=True)
+        for index in range(args.frames):
+            path = directory / f"frame-{index + 1:06d}.png"
+            data = request("device.screenshot", parameters)
+            with path.open("xb") as image:
+                image.write(data)
+            if index + 1 < args.frames:
+                time.sleep(args.interval)
+        return 0
+    parameters = {"device_ids": [] if args.devices == "all" else ids(args.devices)}
+    if operation == "create":
+        parameters.update(device_count=args.count, profile=args.profile)
+    elif operation == "delete":
+        parameters.update(confirm=args.yes, dry_run=args.dry_run)
+    elif operation == "run":
+        command = args.command[1:] if args.command[:1] == ["--"] else args.command
+        parameters["command"] = command
+        operation = "command"
+    return submit(args, operation, parameters)
+
+
+def proxy_action(args):
+    parameters = {"device_ids": [] if args.devices == "all" else ids(args.devices)}
+    if args.operation == "set":
+        if args.stdin:
+            raw = sys.stdin.buffer.read(PROXY_SOURCE_LIMIT + 1)
+        else:
+            with Path(args.source_file).open("rb") as source:
+                raw = source.read(PROXY_SOURCE_LIMIT + 1)
+        if len(raw) > PROXY_SOURCE_LIMIT:
+            raise ControlError("The proxy source exceeds 64 KiB", 413)
+        try:
+            value = raw.decode("utf-8")
+        except UnicodeError as error:
+            raise ControlError("Provide a UTF-8 proxy source", 400) from error
+        parameters.update(source=value, kind=args.kind, name=args.name, enable=args.enable,
+                          udp=args.udp, ipv6=args.ipv6, allow_insecure_http=args.allow_insecure_http)
+    return submit(args, "proxy_" + args.operation, parameters)
+
+
+def job_action(args):
+    operation = args.operation
+    if operation == "list":
+        data = request("job.list", {})["jobs"]
+        if args.json:
+            send_json(data)
+        else:
+            for job in data:
+                print(f"{job['id']}\t{job['status']}\t{job['action']}\t{job['created_at']}")
+        return 0
+    if operation == "wait":
+        return job_wait(args.job_id, args.json)
+    data = request("job." + operation, {"job_id": args.job_id})["job"]
+    send_json(data)
+    return 0
+
+
+def loop_action(args):
+    operation = args.operation
+    if operation == "run":
+        return submit(args, "ssh_loop", {"loop_id": args.loop_id})
+    if operation == "add":
+        parameters = {"name": args.name, "commands": args.command, "repeat_count": args.repeat,
+                      "interval_seconds": args.interval, "stop_on_error": not args.continue_on_error}
+    elif operation == "remove":
+        parameters = {"loop_id": args.loop_id}
+    else:
+        parameters = {}
+    send_json(request("loop." + operation, parameters))
+    return 0
+
+
+def grouped_targets(values):
+    groups = {}
+    for value in values:
+        host, separator, devices = value.partition(":")
+        if not separator or not host.isascii() or not host.isdigit() or int(host) < 1:
+            raise ControlError("Use --target HOST_ID:DEVICE_ID[,DEVICE_ID...]", 400)
+        group = groups.setdefault(int(host), set())
+        group.update(ids(devices))
+    return [{"host_id": host, "device_ids": sorted(devices)} for host, devices in groups.items()]
+
+
+def script_action(args):
+    operation = args.operation
+    parameters = {key: getattr(args, key) for key in
+                  ("script_id", "version", "host_id", "device_id", "base_version", "run_id", "limit", "after")
+                  if getattr(args, key, None) is not None}
+    if operation == "save":
+        if args.file == "-":
+            source = sys.stdin.buffer.read(65537)
+        else:
+            with Path(args.file).open("rb") as stream:
+                source = stream.read(65537)
+        if len(source) > 65536:
+            raise ControlError("Script source exceeds 64 KiB", 413)
+        try:
+            parameters.update(name=args.name, language=args.language, source=source.decode("utf-8"))
+        except UnicodeError as error:
+            raise ControlError("Script source must be UTF-8", 400) from error
+    if operation in ("start", "stop"):
+        parameters.update({"all": True} if args.all else {"targets": grouped_targets(args.target)})
+    if operation == "start":
+        for key in ("repeat_count", "initial_delay", "interval"):
+            parameters[key] = getattr(args, key)
+        if args.timeout is not None:
+            parameters["timeout"] = args.timeout
+    if operation == "logs":
+        while True:
+            result = request("script.logs", parameters)
+            if args.json and not args.follow:
+                send_json(result)
+            else:
+                for event in result["events"]:
+                    if args.json:
+                        print(json.dumps(event, ensure_ascii=False), flush=True)
+                    else:
+                        name = f" {event['script_name']}" if event.get("script_name") else ""
+                        print(f"{event['time']}  [{event['host_id']}/{event['device_id']}]  "
+                              f"[#{event['script_id']}{name} v{event['version']}]  "
+                              f"run {event['run_id'][:8]}  round {event.get('iteration') or 0}  "
+                              f"{event['level']}  {event['message']}", flush=True)
+            if not args.follow:
+                return 0
+            parameters["after"] = result["cursor"]
+            if len(result["events"]) < args.limit:
+                time.sleep(2)
+    method = {"show": "get", "status": "assignments"}.get(operation, operation)
+    send_json(request("script." + method, parameters))
+    return 0
+
+
+def apk_action(args):
+    if args.operation == "list":
+        send_json(request("apk.list", {}))
+        return 0
+    if args.operation == "deploy":
+        selection = {"targets": grouped_targets(args.target)} if args.target else {"percent": args.percent}
+        result = request("apk.deploy", {"apk_id": args.apk_id, **selection})
+        if args.wait and result["job"] is not None:
+            return job_wait(result["job"]["id"], args.json)
+        send_json(result)
+        return 0
+    if args.source == "-":
+        name, size = upload_metadata(args.name, args.size)
+        send_json(request("apk.upload", {"name": name, "size": size}, stream=sys.stdin.buffer))
+        return 0
+    if args.size is not None:
+        raise ControlError("Use --size only with standard input", 400)
+    source = Path(args.source)
+    with source.open("rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise ControlError("Choose a regular APK file or use standard input", 400)
+        name, size = upload_metadata(args.name if args.name is not None else source.name, info.st_size)
+        send_json(request("apk.upload", {"name": name, "size": size}, stream=stream))
+    return 0
+
+
+def main():
+    args = parser_tree().parse_args()
+    if args.socket:
+        os.environ["FLEET_CONTROL_SOCKET"] = args.socket
+    if args.scope == "rpc":
+        return machine()
+    try:
+        if args.scope == "status":
+            send_json(request("status", {}))
+            return 0
+        actions = {"server": server_action, "device": device_action, "proxy": proxy_action,
+                   "job": job_action, "loop": loop_action, "script": script_action,
+                   "apk": apk_action}
+        return actions[args.scope](args)
+    except (ControlError, OSError) as error:
+        print(f"fleet-control: {error}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 130
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

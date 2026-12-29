@@ -1,0 +1,17 @@
+[Unit]
+Description=Check repeating QA iteration deadlines
+After=network-online.target xenoid-fleet-control.service
+Requisite=xenoid-fleet-control.service
+
+[Service]
+Type=oneshot
+User=xenoid-fleetctl
+WorkingDirectory=/opt/xenoid-fleet-panel/current
+ExecStart=/opt/xenoid-fleet-panel/current/venv/bin/python -B /opt/xenoid-fleet-panel/loop-recovery/deadline.py
+TimeoutStartSec=720
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/xenoid-fleet-control
+UMask=0077

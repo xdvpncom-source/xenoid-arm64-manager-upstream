@@ -1,0 +1,448 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="referrer" content="no-referrer">
+  <title>Xenoid Fleet · پنل مدیریت</title>
+  <link rel="stylesheet" href="/static/live-style-91c58c3a00ae87a4.css">
+  <script src="/static/device-scripts.js" defer></script>
+  <script src="/static/device-profiles.js" defer></script>
+  <script src="/static/live-grid-c4c417b63efc6d22.js" defer></script>
+  <script src="/static/live-app-ccedcc789a5ebde6.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">رفتن به محتوای اصلی</a>
+  <div id="loading-view" class="auth-view"><p class="auth-loading" role="status"><span class="spinner" aria-hidden="true"></span> در حال اتصال به پنل…</p></div>
+  <section id="login-view" class="auth-view" aria-labelledby="login-title" hidden>
+    <div class="auth-card surface">
+      <div class="auth-brand"><div class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></div><strong dir="ltr">Xenoid Fleet</strong></div>
+      <h1 id="login-title">ورود به پنل مدیریت</h1>
+      <form id="login-form">
+        <div class="field"><label for="login-user">نام کاربری پنل</label><input id="login-user" name="username" type="text" dir="ltr" autocomplete="username" required></div>
+        <div class="field"><label for="login-password">رمز پنل</label><input id="login-password" name="password" type="password" dir="ltr" autocomplete="current-password" required></div>
+        <p id="login-error" class="form-error" role="alert" hidden></p>
+        <button id="login-submit" class="button primary" type="submit">ورود</button>
+      </form>
+    </div>
+  </section>
+  <div id="dashboard" class="layout" hidden>
+    <aside class="sidebar" aria-label="ناوبری پنل">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></div>
+        <div><div class="brand-name" dir="ltr">Xenoid Fleet</div><div class="brand-detail">مدیریت سرورها و دستگاه‌ها</div></div>
+      </div>
+      <nav class="nav" aria-label="بخش‌ها">
+        <button type="button" data-view="hosts" aria-current="page"><i class="nav-icon server" aria-hidden="true"></i>سرورها<span id="nav-host-count" class="nav-count"></span></button>
+        <button type="button" data-view="devices"><i class="nav-icon phone" aria-hidden="true"></i>دستگاه‌ها<span id="nav-device-count" class="nav-count"></span></button>
+        <button type="button" data-view="live"><i class="nav-icon phone" aria-hidden="true"></i>نمای زندهٔ همه دستگاه‌ها</button>
+        <button type="button" data-view="scripts"><i class="nav-icon terminal" aria-hidden="true"></i>اسکریپت دستگاه‌ها</button>
+        <button type="button" data-view="profiles"><i class="nav-icon phone" aria-hidden="true"></i>پروفایل دستگاه‌ها</button>
+        <button type="button" data-view="proxy"><i class="nav-icon network" aria-hidden="true"></i>پروکسی</button>
+        <button type="button" data-view="apks"><i class="nav-icon package" aria-hidden="true"></i>برنامه‌ها</button>
+        <button type="button" data-view="commands"><i class="nav-icon terminal" aria-hidden="true"></i>دستورها</button>
+        <button type="button" data-view="jobs"><i class="nav-icon history" aria-hidden="true"></i>اجرای دستورها<span id="nav-job-count" class="nav-count"></span></button>
+      </nav>
+      <div class="sidebar-foot"><div><span id="connection-dot" class="dot"></span><span id="connection-label">اتصال به پنل</span></div><button type="button" id="logout" class="button plain compact">خروج</button></div>
+    </aside>
+
+    <main id="main" tabindex="-1">
+      <header class="topbar">
+        <div id="breadcrumb" class="breadcrumb">مدیریت <span aria-hidden="true">/</span> <strong>سرورها</strong></div>
+        <div class="header-tools"><button type="button" id="refresh" class="button secondary compact"><span aria-hidden="true">⟳</span> به‌روزرسانی پنل</button></div>
+      </header>
+      <div class="content">
+        <div class="page-heading">
+          <div><h1 id="page-title">سرورها</h1><p id="page-note">سرورهای ثبت‌شده و وضعیت نصب Xenoid</p></div>
+          <button type="button" id="add-host" class="button primary"><span class="plus" aria-hidden="true">+</span> افزودن سرور</button>
+        </div>
+
+        <section id="view-hosts" aria-labelledby="page-title">
+          <div class="metrics" aria-label="خلاصهٔ ناوگان">
+            <div class="metric"><div><i class="nav-icon server" aria-hidden="true"></i>سرورهای ثبت‌شده</div><strong id="metric-hosts">—</strong></div>
+            <div class="metric"><div><span class="dot good"></span>سرورهای آماده</div><strong id="metric-ready">—</strong></div>
+            <div class="metric"><div><i class="nav-icon phone" aria-hidden="true"></i>دستگاه‌های روشن</div><strong id="metric-devices">—</strong></div>
+            <div class="metric"><div><i class="nav-icon history" aria-hidden="true"></i>عملیات در جریان</div><strong id="metric-jobs">—</strong></div>
+          </div>
+          <section class="surface inventory" aria-labelledby="inventory-title">
+            <div class="section-heading">
+              <div><h2 id="inventory-title">فهرست سرورها</h2><p id="inventory-count">در حال دریافت فهرست…</p></div>
+              <div class="toolbar">
+                <label class="search"><span aria-hidden="true">⌕</span><input id="host-search" type="search" spellcheck="false" placeholder="جست‌وجوی نام یا IP" aria-label="جست‌وجوی نام یا IP"></label>
+                <button type="button" data-action="check-hosts" id="check-all" class="button secondary" disabled>بررسی همه</button>
+              </div>
+            </div>
+            <div id="host-selection" class="selection-bar" hidden>
+              <span id="host-selection-text"></span>
+              <div class="inline-actions"><button type="button" data-action="check-selected" class="button secondary compact">بررسی</button><button type="button" data-action="command-selected" class="button primary compact">اجرای فرمان</button><button type="button" data-action="clear-host-selection" class="button plain compact">لغو انتخاب</button></div>
+            </div>
+            <div id="host-empty" class="empty" hidden><div class="empty-icon"><i class="nav-icon server" aria-hidden="true"></i></div><h3>سروری ثبت نشده است</h3><p>یک سرور SSH اضافه کن تا وضعیت Xenoid بررسی شود.</p><button type="button" data-action="add-host" class="button primary">افزودن سرور</button></div>
+            <div id="host-table" class="table-wrap" hidden>
+              <table><thead><tr><th class="check-cell"><input type="checkbox" id="select-hosts" aria-label="انتخاب همهٔ سرورهای نمایش داده‌شده"></th><th scope="col">سرور</th><th scope="col">اتصال SSH</th><th scope="col">وضعیت</th><th scope="col">دستگاه‌ها</th><th scope="col">آخرین بررسی</th><th scope="col">عملیات</th></tr></thead><tbody id="host-rows"></tbody></table>
+            </div>
+          </section>
+          <section class="surface" aria-labelledby="recent-title">
+            <div class="section-heading"><div><h2 id="recent-title">آخرین عملیات</h2></div><button type="button" data-view="jobs" class="button plain">همهٔ عملیات <span aria-hidden="true">←</span></button></div>
+            <div id="recent-jobs" class="recent-jobs"></div>
+          </section>
+        </section>
+
+        <section id="view-devices" aria-labelledby="page-title" hidden>
+          <div class="surface inventory">
+            <div class="section-heading">
+              <div><h2>فهرست دستگاه‌ها</h2><p id="device-count"></p></div>
+              <div class="toolbar"><label class="sr-only" for="device-host-filter">فیلتر سرور</label><select id="device-host-filter" class="filter"><option value="">همهٔ سرورها</option></select><button type="button" id="refresh-devices" data-action="refresh-devices" class="button secondary" disabled>دریافت وضعیت</button></div>
+            </div>
+            <div id="device-selection" class="selection-bar" hidden>
+              <span id="device-selection-text"></span><div class="inline-actions"><button type="button" data-action="screens-selected" class="button secondary compact">اسکرین‌شات</button><button type="button" data-action="live-selected" class="button primary compact">نمای زنده</button><button type="button" data-action="device-command-selected" class="button secondary compact">اجرای فرمان</button><button type="button" data-action="apk-selected" class="button secondary compact">نصب برنامه</button><button type="button" data-action="script-selected" class="button secondary compact">اسکریپت</button></div>
+            </div>
+            <div id="device-empty" class="empty" hidden><div class="empty-icon"><i class="nav-icon phone" aria-hidden="true"></i></div><h3>دستگاهی برای نمایش وجود ندارد</h3><p>از صفحهٔ سرورها دستگاه بساز یا وضعیت دستگاه‌های سرور را دریافت کن.</p><button type="button" data-view="hosts" class="button secondary">رفتن به سرورها</button></div>
+            <div id="device-table" class="table-wrap" hidden>
+              <table><thead><tr><th class="check-cell"><input type="checkbox" id="select-devices" aria-label="انتخاب همهٔ دستگاه‌های نمایش داده‌شده"></th><th scope="col">دستگاه</th><th scope="col">سرور</th><th scope="col">وضعیت</th><th scope="col">مدل</th><th scope="col">برنامهٔ اختصاص‌یافته</th><th scope="col">ADB</th><th scope="col">عملیات</th></tr></thead><tbody id="device-rows"></tbody></table>
+            </div>
+          </div>
+        </section>
+
+        <section id="view-live" aria-labelledby="page-title" hidden>
+          <div class="surface live-toolbar">
+            <div><h2>همهٔ دستگاه‌ها</h2><p id="live-status" role="status">در حال دریافت فهرست دستگاه‌ها…</p><p class="muted live-hint">هر دستگاه یک تصویر سبک در هر ۱۰ ثانیه؛ در صورت کندی سرور، آخرین تصویر و زمان آن نمایش داده می‌شود.</p></div>
+            <button id="live-toggle" type="button" class="button secondary compact" aria-pressed="true">توقف تصاویر</button>
+          </div>
+          <p id="live-empty" class="empty" hidden>دستگاهی در فهرست پنل نیست.</p>
+          <div id="live-grid" class="live-grid" aria-label="تصویر همهٔ دستگاه‌ها"></div>
+        </section>
+
+        <section id="view-scripts" aria-labelledby="page-title" hidden>
+          <p id="scripts-load-error" class="form-error" role="alert" hidden></p>
+          <form id="script-editor" class="surface">
+            <div class="section-heading">
+              <div><h2>اسکریپت مشترک دستگاه‌ها</h2><p id="script-version-status" role="status">در حال دریافت نسخه</p></div>
+              <button id="script-download" type="button" class="button secondary compact" disabled>دانلود فایل پایتون</button>
+            </div>
+            <div class="form-body">
+              <p id="script-scope-hint" class="field-hint">اسکریپت به همهٔ پنجره‌ها، فرمان‌های ADB و دیالوگ‌های سیستم روی دستگاه هدف دسترسی دارد. صفر برای تعداد دور و زمان اجرا یعنی نامحدود. مقادیر RUN_SETTINGS در کد بر تنظیمات این فرم اولویت دارند.</p>
+              <div class="form-columns">
+                <div class="field"><label for="script-repeat">تعداد دور (۰ = نامحدود)</label><input id="script-repeat" type="number" min="0" step="1" value="0" dir="ltr"></div>
+                <div class="field"><label for="script-timeout">زمان هر دور، ثانیه (۰ = نامحدود)</label><input id="script-timeout" type="number" min="0" step="1" value="0" dir="ltr"></div>
+                <div class="field"><label for="script-initial-delay">مکث پیش از شروع (ثانیه)</label><input id="script-initial-delay" type="number" min="0" step="1" value="0" dir="ltr"></div>
+                <div class="field"><label for="script-interval">مکث بین دورها (ثانیه)</label><input id="script-interval" type="number" min="0" step="1" value="0" dir="ltr"></div>
+                <div class="field"><label for="script-command-timeout">زمان فرمان ADB، ثانیه (۰ = نامحدود)</label><input id="script-command-timeout" type="number" min="0" step="1" value="0" dir="ltr"></div>
+                <div class="field"><label for="script-user">کاربر Android (خالی = کاربر فعال)</label><input id="script-user" type="number" min="0" step="1" placeholder="کاربر فعال" dir="ltr"></div>
+                <div class="field"><label for="script-package">پکیج پیش‌فرض (اختیاری)</label><input id="script-package" type="text" placeholder="com.example.app" dir="ltr" autocomplete="off"></div>
+                <div class="field"><label><input id="script-verify-apk" type="checkbox"> الزام تطبیق APK با فایل تخصیص‌یافته</label></div>
+              </div>
+              <div class="field">
+                <label for="script-source">کد پایتون</label>
+                <textarea id="script-source" class="mono" dir="ltr" rows="16" spellcheck="false" autocapitalize="off" autocomplete="off" aria-describedby="script-scope-hint script-editor-error" required disabled></textarea>
+              </div>
+              <p id="script-editor-error" class="form-error" role="alert" hidden></p>
+              <div class="form-actions">
+                <button id="script-save" type="submit" class="button primary" disabled>ذخیره و اعمال روی همه دستگاه‌ها</button>
+                <button id="script-run" type="button" class="button secondary compact" disabled>اجرای دوبارهٔ نسخهٔ ذخیره‌شده روی همه</button>
+                <button id="script-template" type="button" class="button secondary compact">قالب با SDK کامل</button>
+                <button id="script-reload" type="button" class="button secondary compact" hidden>بارگذاری نسخهٔ سرور</button>
+                <button id="script-stop" type="button" class="button plain compact" hidden>توقف اسکریپت مشترک</button>
+              </div>
+            </div>
+          </form>
+          <section class="surface script-monitor">
+            <div class="section-heading"><h2>وضعیت اجراها</h2><span class="muted" id="script-assignment-count"></span></div>
+            <div id="script-assignments"></div>
+          </section>
+          <section class="surface script-monitor">
+            <div class="section-heading">
+              <h2>لاگ اسکریپت مشترک</h2>
+              <div class="toolbar">
+                <label for="script-log-filter" class="sr-only">دستگاه برای مشاهدهٔ لاگ</label>
+                <select id="script-log-filter" class="filter"><option value="">همهٔ دستگاه‌ها</option></select>
+                <button id="script-log-device" type="button" class="button plain compact" hidden>همهٔ اجراهای دستگاه</button>
+              </div>
+            </div>
+            <pre class="console-output" id="script-output" dir="ltr" tabindex="0" aria-label="لاگ اسکریپت مشترک"></pre>
+          </section>
+        </section>
+
+        <section id="view-profiles" aria-labelledby="page-title" hidden>
+          <form id="qa-graphics-form" class="surface form-surface" aria-labelledby="qa-graphics-title">
+            <div class="section-heading">
+              <div><h2 id="qa-graphics-title">نام گزارش‌شدهٔ رندرر برای QA</h2><p class="field-hint">مستقل از JSON هویت دستگاه و قرعهٔ Regenerate</p></div>
+              <label class="chrome-setting-control"><span>نام تنظیم‌شده</span><input id="qa-graphics-enabled" type="checkbox" role="switch" checked disabled></label>
+            </div>
+            <div class="form-body">
+              <div class="field"><label for="qa-graphics-label">نام رندرر</label><input id="qa-graphics-label" type="text" value="Mali-G78" maxlength="96" dir="ltr" spellcheck="false" autocomplete="off" disabled aria-describedby="qa-graphics-hint"></div>
+              <p id="qa-graphics-hint" class="field-hint">این تنظیم فقط نام گزارش‌شده در OpenGL و WebView را تغییر می‌دهد؛ قابلیت‌ها و پردازشگر واقعی تغییر نمی‌کنند و در ایمیج فعلی همچنان SwiftShader هستند. خاموش‌کردن گزینه، نام بومی رندرر را برمی‌گرداند. پیش‌فرض برای دستگاه‌ها و سرورهای جدید هم ذخیره می‌شود.</p>
+              <p id="qa-graphics-error" class="form-error" role="alert" hidden></p>
+              <div class="form-actions">
+                <button id="qa-graphics-save" type="submit" class="button secondary" disabled>ذخیرهٔ پیش‌فرض</button>
+                <button id="qa-graphics-apply" type="button" class="button primary" disabled>ذخیره و اعمال روی همه</button>
+                <button id="qa-graphics-reload" type="button" class="button plain" disabled>بارگذاری ذخیره‌شده</button>
+                <span id="qa-graphics-status" class="field-hint" role="status" aria-live="polite">در حال دریافت تنظیمات…</span>
+              </div>
+            </div>
+          </form>
+          <section class="surface profile-inventory" aria-labelledby="profile-base-title">
+            <div class="section-heading">
+              <div><h2 id="profile-base-title">JSON اصلی هر دستگاه</h2><p id="profile-inventory-status" class="field-hint" role="status">در حال دریافت پروفایل‌ها…</p></div>
+              <button id="profile-refresh" type="button" class="button secondary compact">به‌روزرسانی</button>
+            </div>
+            <div class="form-body">
+              <div class="field"><label for="profile-device">دستگاه برای مشاهدهٔ پایه و پیش‌نمایش</label><select id="profile-device" disabled><option value="">دستگاهی ثبت نشده است</option></select></div>
+              <p id="profile-device-status" class="field-hint" role="status"></p>
+              <div class="profile-json-grid">
+                <details><summary>JSON پایهٔ ثبت‌شده از Xenoid</summary><pre id="profile-base-json" class="profile-json mono" dir="ltr"></pre></details>
+                <details><summary>آخرین پروفایل ثبت‌شدهٔ دستگاه</summary><pre id="profile-current-json" class="profile-json mono" dir="ltr"></pre></details>
+              </div>
+            </div>
+          </section>
+          <section id="profile-observation" class="surface profile-observation" aria-labelledby="profile-observation-title" hidden>
+            <div class="section-heading"><div><h2 id="profile-observation-title">نتیجهٔ واقعی آخرین اعمال</h2><p id="profile-observation-status" class="field-hint" role="status"></p></div></div>
+            <div class="form-body">
+              <p class="field-hint">مقدار درخواستی JSON، مشاهدهٔ قبل و نتیجهٔ هر روش خواندن جدا نمایش داده می‌شوند. یک مقدار می‌تواند در بعضی روش‌ها تغییر کند و در روش دیگری ثابت بماند. این گزارش به‌معنای تغییر سخت‌افزار یا تضمین یکسان‌بودن همهٔ اپ‌ها نیست.</p>
+              <label class="search"><span aria-hidden="true">⌕</span><input id="profile-observation-search" type="search" placeholder="جست‌وجوی نتیجهٔ فیلد" aria-label="جست‌وجوی نتیجهٔ فیلد"></label>
+              <p id="profile-observation-empty" class="field-hint"></p>
+              <div id="profile-observation-fields" class="profile-observation-fields"></div>
+            </div>
+          </section>
+          <form id="profile-policy-form" class="surface" aria-labelledby="profile-policy-title">
+            <div class="section-heading">
+              <div><h2 id="profile-policy-title">تغییر تصادفی پس از قرعهٔ ۵</h2><p id="profile-policy-status" class="field-hint" role="status">در حال دریافت تنظیمات…</p></div>
+              <label class="chrome-setting-control"><span>پروفایل جدید پس از Regenerate</span><input id="profile-policy-enabled" type="checkbox" role="switch" checked disabled></label>
+            </div>
+            <div class="form-body">
+              <p class="field-hint">تیک هر فیلد، درخواست انتخاب تصادفی از مقادیر مجاز آن در JSON است. اجزای وابستهٔ بیلد، اندازهٔ صفحه و محور لمس، باتری و کلاسترهای CPU با هم سازگار می‌مانند. نتیجهٔ مشاهده‌شده در گزارش هر فیلد مشخص می‌شود. شناسه‌هایی که خود Regenerate می‌سازد جدا مشخص شده‌اند.</p>
+              <div class="profile-toolbar">
+                <label class="search"><span aria-hidden="true">⌕</span><input id="profile-field-search" type="search" placeholder="جست‌وجوی فیلد پروفایل" aria-label="جست‌وجوی فیلد پروفایل"></label>
+                <button id="profile-all-on" type="button" class="button secondary compact" disabled>تغییر همهٔ فیلدهای قابل تنظیم</button>
+                <button id="profile-all-off" type="button" class="button plain compact" disabled>حفظ فیلدهای قابل تنظیم</button>
+                <button id="profile-policy-upgrade" type="button" class="button secondary compact" hidden>افزودن مقادیر پیشنهادی جدید</button>
+              </div>
+              <div id="profile-fields" class="profile-fields"></div>
+              <p id="profile-policy-error" class="form-error" role="alert" hidden></p>
+              <div class="form-actions">
+                <button id="profile-policy-save" type="submit" class="button primary" disabled>ذخیره برای قرعه‌های بعدی</button>
+                <button id="profile-policy-preview" type="button" class="button secondary" disabled>ساخت پیش‌نمایش برای این دستگاه</button>
+                <button id="profile-policy-reload" type="button" class="button plain" disabled>بارگذاری نسخهٔ ذخیره‌شده</button>
+              </div>
+              <p id="profile-save-result" class="field-hint" role="status" aria-live="polite"></p>
+            </div>
+          </form>
+          <section id="profile-preview" class="surface" aria-labelledby="profile-preview-title" hidden>
+            <div class="section-heading"><div><h2 id="profile-preview-title">پیش‌نمایش پروفایل بعدی</h2><p class="field-hint">این پیش‌نمایش روی دستگاه اعمال نمی‌شود.</p></div><button id="profile-preview-download" type="button" class="button secondary compact">دانلود JSON</button></div>
+            <div class="form-body"><p id="profile-preview-status" class="field-hint"></p><details id="profile-preview-notes" hidden><summary>فیلدهای روشن که مقدارشان تغییر نکرد</summary><ul id="profile-preview-unchanged" class="profile-preview-unchanged"></ul></details><pre id="profile-preview-json" class="profile-json mono" dir="ltr"></pre></div>
+          </section>
+        </section>
+
+        <section id="view-proxy" aria-labelledby="page-title" hidden>
+          <form id="proxy-routing-form" class="surface form-surface proxy-routing-settings" aria-labelledby="proxy-routing-title">
+            <div class="section-heading"><div><h2 id="proxy-routing-title">دامنه‌های مستثنا از پروکسی</h2><p class="field-hint">این دامنه‌ها با IP خروجی سرور میزبان همان دستگاه درخواست می‌زنند.</p></div></div>
+            <div class="form-body">
+              <fieldset id="proxy-routing-fields" class="proxy-routing-fields" disabled>
+                <label class="check-label"><input id="proxy-routing-retry" type="checkbox">تلاش پیوسته هنگام قطع پروکسی</label>
+                <p class="field-hint">پروکسی فعال می‌ماند و دوباره تلاش می‌کند؛ اتصال مستقیم جایگزین نمی‌شود. وضعیت شبکه جدا از سلامت دستگاه گزارش می‌شود.</p>
+                <div class="field"><label for="proxy-routing-retry-delays">فاصله‌های تلاش مجدد <small>ثانیه، جداشده با ویرگول</small></label><input id="proxy-routing-retry-delays" type="text" dir="ltr" value="5, 15, 60" inputmode="numeric" autocomplete="off" aria-describedby="proxy-routing-retry-hint"><p id="proxy-routing-retry-hint" class="field-hint">آخرین فاصله برای تلاش‌های بعدی تکرار می‌شود. استثناهای دامنهٔ زیر همچنان مستقیم‌اند.</p></div>
+                <div id="proxy-routing-rows" class="proxy-routing-rows"></div>
+                <p id="proxy-routing-empty" class="field-hint" hidden>استثنایی تعریف نشده است؛ همهٔ مقصدها از تنظیم پروکسی پیروی می‌کنند.</p>
+                <button id="proxy-routing-add" class="button secondary compact" type="button">افزودن دامنه</button>
+              </fieldset>
+              <p class="field-hint">فقط نام دامنه را وارد کن؛ بدون https://، پورت یا مسیر. گزینهٔ زیردامنه‌ها، خود دامنه و همهٔ زیردامنه‌هایش را شامل می‌شود. پیش‌فرض برای دستگاه‌ها و سرورهای جدید هم ذخیره می‌شود.</p>
+              <p id="proxy-routing-error" class="form-error" role="alert" hidden></p>
+              <div class="form-actions"><button id="proxy-routing-save" class="button secondary" type="submit" disabled>ذخیرهٔ پیش‌فرض</button><button id="proxy-routing-apply" class="button primary" type="button" disabled>ذخیره و اعمال روی همه</button><span id="proxy-routing-status" class="field-hint" role="status" aria-live="polite">در حال دریافت تنظیمات…</span></div>
+            </div>
+          </form>
+          <form id="proxy-form" class="surface form-surface fleet-form">
+            <div class="section-heading"><div><h2>پروکسی دستگاه‌ها</h2><p id="proxy-scope" aria-live="polite">همهٔ دستگاه‌های ثبت‌شده</p></div></div>
+            <div class="form-body">
+              <div class="field"><label for="proxy-source">آدرس یا تنظیمات پروکسی</label><textarea id="proxy-source" dir="ltr" rows="5" autocomplete="off" spellcheck="false" required placeholder="socks5://USER:PASSWORD@HOST:1080"></textarea><p class="field-hint">آدرس HTTP، HTTPS یا SOCKS5، فهرست آدرس‌ها، فایل متنی Clash یا لینک اشتراک را وارد کن.</p></div>
+              <div class="form-columns">
+                <div class="field"><label for="proxy-kind">نوع تنظیمات</label><select id="proxy-kind"><option value="">تشخیص خودکار</option><option value="endpoint">آدرس تکی</option><option value="uri_list">فهرست آدرس‌ها</option><option value="clash">Clash</option><option value="subscription">لینک اشتراک</option></select></div>
+                <div class="field"><label for="proxy-name">نام پروکسی <small>اختیاری</small></label><input id="proxy-name" maxlength="80" autocomplete="off"></div>
+              </div>
+              <details class="fleet-options"><summary>تنظیمات بیشتر</summary><div class="fleet-options-inner">
+                <label class="check-label"><input type="checkbox" id="proxy-enable" checked> فعال‌سازی پس از ثبت</label>
+                <label class="check-label"><input type="checkbox" id="proxy-udp"> پشتیبانی UDP برای SOCKS و تنظیمات سازگار</label>
+                <label class="check-label"><input type="checkbox" id="proxy-ipv6" checked> پشتیبانی IPv6</label>
+                <label class="check-label"><input type="checkbox" id="proxy-insecure"> اجازهٔ دریافت اشتراک از HTTP</label>
+              </div></details>
+              <label class="check-label"><input type="checkbox" id="proxy-save-default" checked aria-describedby="proxy-default-hint"> ذخیره به‌عنوان پیش‌فرض دستگاه‌ها و سرورهای جدید</label>
+              <p id="proxy-default-hint" class="field-hint" role="status" aria-live="polite">در حال دریافت مشخصات پیش‌فرض…</p>
+              <p id="proxy-default-kind-hint" class="field-hint">برای پیش‌فرض، نوع تنظیمات را انتخاب کن.</p>
+              <p id="proxy-error" class="form-error" role="alert" hidden></p>
+              <div class="form-actions"><button id="proxy-submit" class="button primary" type="submit">ثبت برای همه</button><button class="button secondary" type="button" data-action="proxy-status">وضعیت</button><button class="button secondary" type="button" data-action="proxy-on">فعال‌کردن</button><button class="button secondary" type="button" data-action="proxy-off">غیرفعال‌کردن</button></div>
+            </div>
+          </form>
+        </section>
+
+        <section id="view-apks" aria-labelledby="page-title" hidden>
+          <form id="qa-resource-form" class="surface qa-resource-settings" aria-labelledby="qa-resource-title">
+            <div class="section-heading">
+              <div><h2 id="qa-resource-title">منابع و نمایش دستگاه‌ها</h2><p class="field-hint">پیش‌فرض ساخت، بازسازی و راه‌اندازی دستگاه‌ها و سرورهای جدید</p></div>
+              <label class="chrome-setting-control"><span>اعمال خودکار</span><input id="qa-resource-enabled" type="checkbox" role="switch" checked disabled></label>
+            </div>
+            <div class="form-body">
+              <fieldset id="qa-resource-fields" class="qa-resource-grid" disabled>
+                <div class="field"><label for="qa-resource-fps-mode">نرخ نوسازی گزارش‌شده به اپ‌ها</label><select id="qa-resource-fps-mode"><option value="custom">FPS دلخواه</option><option value="native">حالت‌های بومی دستگاه</option><option value="preserve">حفظ مقدار فعلی</option></select></div>
+                <div id="qa-resource-fps-field" class="field"><label for="qa-resource-fps">نرخ گزارش‌شده (Hz)</label><input id="qa-resource-fps" type="number" min="1" max="1000000000" step="1" value="60" dir="ltr"></div>
+                <div class="field"><label for="qa-resource-render-mode">قفل رندر واقعی</label><select id="qa-resource-render-mode"><option value="15">۱۵ FPS · Pixel 6a جدید</option><option value="legacy">تنظیمات قدیمی</option></select></div>
+                <div class="field"><label for="qa-resource-scale-mode">اندازهٔ نمایش</label><select id="qa-resource-scale-mode"><option value="minimum">حداقل با حفظ نسبت تصویر</option><option value="native">اندازهٔ فیزیکی دستگاه</option><option value="preserve" selected>حفظ مقدار فعلی</option><option value="custom">مقیاس دلخواه</option></select></div>
+                <div id="qa-resource-scale-field" class="field" hidden><label for="qa-resource-scale">مقیاس نسبت به اندازهٔ فیزیکی</label><input id="qa-resource-scale" type="number" min="0" step="any" value="0.5" dir="ltr"></div>
+                <div id="qa-resource-side-field" class="field"><label for="qa-resource-side">کوتاه‌ترین ضلع (پیکسل)</label><input id="qa-resource-side" type="number" min="1" step="1" value="1080" dir="ltr"></div>
+                <div id="qa-resource-dpi-field" class="field"><label for="qa-resource-dpi">DPI در حالت حداقل</label><input id="qa-resource-dpi" type="number" min="1" step="1" value="420" dir="ltr"></div>
+                <div class="field"><label for="qa-resource-memory-reserve">حاشیهٔ بازپس‌گیری حافظه (MiB)</label><input id="qa-resource-memory-reserve" type="number" min="0" max="1024" step="1" value="256" dir="ltr"><p class="field-hint">از سقف ۲ گیگابایت کم نمی‌شود؛ بازپس‌گیری حافظه زودتر آغاز می‌شود. ۰ = غیرفعال</p></div>
+                <div class="field"><label for="qa-resource-timeout">زمان آماده‌سازی، ثانیه (۰ = نامحدود)</label><input id="qa-resource-timeout" type="number" min="0" step="1" value="0" dir="ltr"></div>
+                <div class="field"><label for="qa-proxy-maintenance-timeout">مهلت بازیابی پروکسی، ثانیه (۰ = نامحدود)</label><input id="qa-proxy-maintenance-timeout" type="number" min="0" step="1" value="180" dir="ltr"></div>
+              </fieldset>
+              <p id="qa-resource-render-hint" class="field-hint">پروفایل جدید Pixel 6a: نمایش ۱۰۸۰×۲۴۰۰، DPI ۴۲۰ و نرخ گزارش‌شدهٔ ۶۰ هرتز؛ سقف رندر واقعی ۱۵ FPS است. تنظیمات قدیمی روی این پروفایل اعمال نمی‌شوند. تغییرات ذخیره‌شدهٔ قدیمی تا انتخاب صریح تنظیمات جدید حفظ می‌شوند.</p>
+              <p id="qa-resource-error" class="form-error" role="alert" hidden></p>
+              <div class="form-actions"><button id="qa-resource-save" class="button primary" type="submit" disabled>ذخیرهٔ پیش‌فرض‌ها</button><button id="qa-resource-apply" class="button secondary" type="button" disabled>ذخیره و اعمال روی همهٔ سرورها</button><span id="qa-resource-status" class="field-hint" role="status">در حال دریافت…</span></div>
+            </div>
+          </form>
+          <section class="surface chrome-setting" aria-labelledby="chrome-setting-title">
+            <div class="chrome-setting-row">
+              <div>
+                <h2 id="chrome-setting-title">نصب خودکار Chrome</h2>
+                <p id="chrome-setting-scope" class="field-hint">هنگام ساخت یا بازسازی دستگاه‌ها</p>
+              </div>
+              <label class="chrome-setting-control">
+                <span id="chrome-setting-status" role="status">در حال دریافت…</span>
+                <input id="chrome-auto-install" type="checkbox" role="switch" aria-labelledby="chrome-setting-title" aria-describedby="chrome-setting-scope" disabled>
+              </label>
+            </div>
+            <p id="chrome-setting-error" class="form-error" role="alert" hidden></p>
+          </section>
+          <div class="command-layout">
+            <form id="apk-form" class="surface form-surface">
+              <div class="section-heading"><div><h2>آپلود APK</h2><p>فایل برنامه را به کتابخانه اضافه کن.</p></div></div>
+              <div class="form-body">
+                <div class="field"><label for="apk-file">فایل APK</label><input id="apk-file" type="file" accept=".apk,application/vnd.android.package-archive" dir="ltr" required><p class="field-hint">حداکثر اندازهٔ هر فایل ۲۵۰ MiB است.</p></div>
+                <div id="apk-transfer" class="apk-transfer" hidden>
+                  <div class="apk-transfer-heading">
+                    <span id="apk-transfer-label" role="status" aria-live="polite"></span>
+                    <bdi id="apk-transfer-percent" dir="ltr" aria-hidden="true"></bdi>
+                  </div>
+                  <progress id="apk-transfer-meter" max="100" value="0" aria-label="درصد ارسال فایل APK" aria-describedby="apk-transfer-label apk-transfer-size"></progress>
+                  <bdi id="apk-transfer-size" dir="ltr"></bdi>
+                </div>
+                <p id="apk-upload-error" class="form-error" role="alert" hidden></p>
+                <div class="form-actions"><button id="apk-upload" class="button primary" type="submit">آپلود فایل</button></div>
+              </div>
+            </form>
+            <section class="surface form-surface" aria-labelledby="apk-library-title">
+              <div class="section-heading"><div><h2 id="apk-library-title">کتابخانهٔ برنامه‌ها</h2></div><button class="button secondary compact" type="button" data-action="refresh-apks">تازه‌سازی</button></div>
+              <div class="form-body">
+                <div class="field"><label for="apk-selection-mode">هدف نصب</label><select id="apk-selection-mode"><option value="percent">درصدی از دستگاه‌ها</option><option value="devices">دستگاه‌های انتخاب‌شده</option></select><p id="apk-scope" class="field-hint"></p></div>
+                <div class="field"><label><input id="apk-native-only" type="checkbox"> فقط نصب اصلی، بدون بازیابی</label><p class="field-hint">در صورت خطای مسیر اصلی، بازیابی خودکار انجام نمی‌شود. نتیجهٔ نصب هر دستگاه در گزارش نمایش داده می‌شود.</p></div>
+                <div id="apk-picked" hidden><button type="button" data-view="devices" class="button secondary compact">انتخاب دستگاه‌ها</button><p id="apk-picked-names" class="field-hint"></p></div>
+              </div>
+              <p id="apk-list-error" class="form-error apk-list-error" role="alert" hidden></p>
+              <div id="apk-list" aria-live="polite"></div>
+            </section>
+          </div>
+        </section>
+
+        <section id="view-commands" aria-labelledby="page-title" hidden>
+          <div class="command-layout">
+            <form id="command-form" class="surface form-surface">
+              <div class="section-heading"><div><h2>اجرای دستور</h2><p>هدف و نوع عملیات را مشخص کن.</p></div></div>
+              <div class="form-body">
+                <div class="field">
+                  <label for="command-type">نوع اجرا</label>
+                  <select id="command-type" name="action">
+                    <option value="run">دستور Xenoid برای دستگاه‌ها</option>
+                    <option value="list">دریافت فهرست دستگاه‌ها</option>
+                    <option value="check">بررسی سرور</option>
+                    <option value="install">نصب Xenoid</option>
+                    <option value="create">ساخت یا بازسازی دستگاه</option>
+                    <option value="start">روشن‌کردن دستگاه‌ها</option>
+                    <option value="stop">توقف دستگاه‌ها</option>
+                    <option value="delete">حذف دستگاه</option>
+                    <option value="loop">اجرای فهرست دستورهای SSH</option>
+                  </select>
+                </div>
+                <fieldset class="field target-field" id="command-target-field"><legend>سرورهای هدف</legend><div class="target-bar"><label class="check-label"><input type="checkbox" id="command-all-hosts"> همهٔ سرورهای ثبت‌شده</label><span id="command-target-count" class="muted"></span></div><div id="command-hosts" class="target-list"></div></fieldset>
+                <div id="explicit-device-scope" class="locked-targets" hidden>
+                  <p id="explicit-device-targets" class="inline-note"></p>
+                  <div class="inline-actions"><button id="edit-device-targets" class="button secondary compact" type="button">ویرایش انتخاب دستگاه‌ها</button><button id="clear-command-targets" class="button plain compact" type="button">انتخاب براساس سرور</button></div>
+                </div>
+                <div id="create-mode-field" class="field" hidden><label for="create-mode">روش انتخاب دستگاه</label><select id="create-mode"><option value="count">ساخت به تعداد مشخص</option><option value="ids">ساخت یا بازسازی با شناسه</option></select></div>
+                <div id="create-count-field" class="field" hidden><label for="create-count">تعداد کل دستگاه‌ها برای هر سرور</label><input id="create-count" name="count" dir="ltr" type="text" pattern="auto|[0-9]+" value="auto"><p class="field-hint">auto براساس RAM و CPU واقعی با فضای رزرو میزبان محاسبه می‌شود. عدد دلخواه، انتخاب صریح مدیر است.</p></div>
+                <div id="install-count-field" class="field" hidden><label for="install-count">تعداد دستگاه‌های مورد نیاز</label><input id="install-count" name="install_count" dir="ltr" type="text" pattern="auto|[0-9]+" value="auto"></div>
+                <div id="selector-field" class="field"><label for="device-selector">شناسهٔ دستگاه‌ها</label><input id="device-selector" name="selector" dir="ltr" spellcheck="false" placeholder="1,2 یا all" autocomplete="off" value="all"><p class="field-hint">شناسه‌ها را با کاما جدا کن. <bdi>all</bdi> یعنی همهٔ دستگاه‌های هر سرور انتخاب‌شده.</p></div>
+                <div id="run-field" class="field"><label for="run-command">دستور Xenoid</label><input id="run-command" name="command" dir="ltr" spellcheck="false" placeholder="status" autocomplete="off"><p class="field-hint">بخش بعد از <bdi>--</bdi> را وارد کن. نمونه: <code>adb shell getprop ro.product.model</code></p></div>
+                <div id="profile-field" class="field" hidden><label for="profile-path">مسیر مطلق پروفایل JSON روی سرور <small>اختیاری</small></label><input id="profile-path" name="profile" dir="ltr" spellcheck="false" placeholder="/root/qa-profile.json" autocomplete="off"></div>
+                <div id="delete-field" class="field" hidden><label class="check-label"><input type="checkbox" id="delete-preview" checked> پیش‌نمایش حذف (dry-run)</label><p class="field-hint">حذف واقعی، دادهٔ Android دستگاه‌های انتخابی را پاک می‌کند.</p></div>
+                <div id="loop-fields" hidden>
+                  <div class="field"><label for="loop-commands">فرمان‌ها به ترتیب اجرا</label><textarea id="loop-commands" dir="ltr" spellcheck="false" rows="7" placeholder="sudo -H xenoid-fleet list"></textarea><p class="field-hint">هر خط یک فرمان SSH است. هر فهرست می‌تواند تا ۲۰ فرمان داشته باشد.</p></div>
+                  <div class="form-columns"><div class="field"><label for="loop-repeat">تعداد تکرار</label><input type="number" id="loop-repeat" min="1" max="10" value="1" dir="ltr"></div><div class="field"><label for="loop-delay">فاصلهٔ تکرارها (ثانیه)</label><input type="number" id="loop-delay" min="0" max="300" value="0" dir="ltr"></div></div>
+                  <div class="field"><label class="check-label"><input id="loop-stop-error" type="checkbox" checked> توقف همان فهرست در اولین خطا</label></div>
+                  <div class="save-loop field"><label for="loop-name">نام فهرست برای استفادهٔ بعدی</label><div class="inline-actions"><input id="loop-name" type="text" maxlength="80" placeholder="مثلاً بررسی روزانه"><button type="button" id="save-loop" class="button secondary">ذخیرهٔ فهرست</button></div></div>
+                </div>
+                <p id="command-error" class="form-error" role="alert" hidden></p>
+                <div class="form-actions"><button id="run-submit" class="button primary" type="submit">اجرای دستور</button></div>
+              </div>
+            </form>
+            <section class="surface form-surface" aria-labelledby="saved-loops-title"><div class="section-heading"><div><h2 id="saved-loops-title">فهرست‌های SSH ذخیره‌شده</h2><p>فهرست را انتخاب کن و روی سرورهای مورد نظر اجرا کن.</p></div></div><div id="saved-loops" class="saved-loops"></div></section>
+          </div>
+        </section>
+
+        <section id="view-jobs" aria-labelledby="page-title" hidden>
+          <div class="job-layout">
+            <div class="surface job-list" aria-labelledby="job-list-title"><div class="section-heading"><div><h2 id="job-list-title">سوابق اجرا</h2></div></div><div id="job-list"></div></div>
+            <section class="surface job-main" aria-labelledby="console-title"><div class="section-heading"><div><h2 id="console-title">خروجی SSH</h2><p id="job-detail-meta" aria-live="polite">یک عملیات را انتخاب کن.</p></div><div class="toolbar"><button type="button" id="job-cancel" class="button danger compact" hidden>لغو پیگیری</button><button type="button" id="job-copy" class="button secondary compact" disabled>کپی خروجی</button></div></div><div id="job-details" class="job-details" hidden></div><details id="job-host-results" class="job-host-results" open hidden><summary id="job-host-results-summary"></summary><ul id="job-host-results-list"></ul></details><pre id="job-output" class="console-output" dir="ltr" tabindex="0" aria-label="خروجی دستور"></pre></section>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <dialog id="host-dialog" class="dialog" aria-labelledby="host-dialog-title">
+    <div class="dialog-heading"><div><h2 id="host-dialog-title">افزودن سرور</h2><p id="host-dialog-note">وضعیت Xenoid پس از ثبت آزمایش می‌شود.</p></div><button type="button" data-close="host-dialog" class="icon-button" aria-label="بستن">×</button></div>
+    <form id="host-form" class="form-body">
+      <div class="field"><label for="host-name">نام سرور <small>اختیاری</small></label><input id="host-name" name="name" maxlength="80" autocomplete="off" placeholder="مثلاً سرور تست"></div>
+      <div class="form-columns address-fields"><div class="field"><label for="host-address">IP یا نام میزبان</label><input id="host-address" name="hostname" dir="ltr" placeholder="server.example.org" autocomplete="off" spellcheck="false" required></div><div class="field"><label for="host-port">پورت SSH</label><input id="host-port" name="port" type="number" dir="ltr" min="1" max="65535" value="22" required></div></div>
+      <div class="form-columns"><div class="field"><label for="host-username">کاربر SSH</label><input id="host-username" name="username" dir="ltr" autocomplete="username" spellcheck="false" value="root" required></div><div class="field"><span class="field-label">روش ورود SSH</span><label class="check-label auth-toggle"><input id="host-use-key" type="checkbox" aria-controls="host-password-field host-key-fields" checked> کلید SSH</label></div></div>
+      <div id="host-replace-auth-field" class="field" hidden><label class="check-label"><input id="host-replace-auth" type="checkbox" disabled> جایگزینی اطلاعات ورود SSH</label></div>
+      <div id="host-password-field" class="field"><label for="host-password">رمز SSH</label><div class="password-field"><input id="host-password" type="password" maxlength="1024" dir="ltr" autocomplete="new-password" disabled><button type="button" id="show-password" class="button plain compact" aria-pressed="false" disabled>نمایش</button></div></div>
+      <div id="host-key-fields" class="key-fields">
+        <div class="field"><label for="host-key-file">انتخاب فایل کلید خصوصی</label><input id="host-key-file" type="file" dir="ltr"><p class="field-hint">فایل متنی OpenSSH یا PEM تا ۶۴ کیلوبایت پذیرفته می‌شود.</p></div>
+        <details id="host-key-paste" class="key-paste"><summary>وارد کردن متن کلید</summary><div class="field"><label for="host-identity">متن کامل کلید خصوصی SSH</label><textarea id="host-identity" rows="4" dir="ltr" autocomplete="off" spellcheck="false" autocapitalize="off"></textarea></div></details>
+        <div class="field"><label for="host-identity-passphrase">عبارت عبور کلید <small>اختیاری</small></label><input id="host-identity-passphrase" type="password" maxlength="1024" dir="ltr" autocomplete="new-password"></div>
+      </div>
+      <div class="field" id="host-fingerprint-field"><label for="host-fingerprint">اثر انگشت کلید SSH <small>اختیاری</small></label><input id="host-fingerprint" name="fingerprint" dir="ltr" spellcheck="false" placeholder="SHA256:…" autocomplete="off"><p class="field-hint">با وارد کردن اثر انگشت معتبر، اولین اتصال نیز بررسی می‌شود.</p></div>
+      <div id="host-count-field" class="field"><label for="host-device-count">تعداد دستگاه‌های مورد نیاز</label><input id="host-device-count" name="device_count" type="text" dir="ltr" value="auto" pattern="auto|[0-9]+" required><p class="field-hint">auto ظرفیت ایمن میزبان را محاسبه می‌کند؛ یک CPU و ۱ GiB RAM برای میزبان رزرو می‌شود. صفر فقط نصب می‌کند.</p></div>
+      <p id="host-error" class="form-error" role="alert" hidden></p>
+      <div class="form-actions"><button id="host-submit" type="submit" class="button primary">ثبت و بررسی سرور</button><button type="button" data-close="host-dialog" class="button secondary">انصراف</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="host-detail-dialog" class="dialog" aria-labelledby="host-detail-title">
+    <div class="dialog-heading"><div><h2 id="host-detail-title">سرور</h2><p id="host-detail-address" dir="ltr" class="host-address"></p></div><button type="button" data-close="host-detail-dialog" class="icon-button" aria-label="بستن">×</button></div>
+    <div class="form-body" id="host-detail-content"></div>
+  </dialog>
+
+  <dialog id="screen-dialog" class="dialog screen-dialog" aria-labelledby="screen-title">
+    <div class="dialog-heading"><div><h2 id="screen-title">صفحهٔ دستگاه</h2><p id="screen-note"></p></div><div class="toolbar"><button type="button" id="refresh-screens" class="button secondary compact">گرفتن تصویر</button><button type="button" id="toggle-live" class="button primary compact">شروع نمای زنده</button><button type="button" data-close="screen-dialog" class="icon-button" aria-label="بستن">×</button></div></div>
+    <div id="screen-grid" class="screen-grid"></div>
+  </dialog>
+
+  <dialog id="apk-uninstall-dialog" class="dialog apk-uninstall-dialog" aria-labelledby="apk-uninstall-title" aria-describedby="apk-uninstall-note" dir="rtl">
+    <div class="dialog-heading"><div><h2 id="apk-uninstall-title">حذف از دستگاه‌ها</h2><p id="apk-uninstall-filename" class="apk-uninstall-filename"></p></div><button type="button" data-close="apk-uninstall-dialog" class="icon-button" aria-label="بستن">×</button></div>
+    <div class="apk-uninstall-body">
+      <div id="apk-uninstall-package" class="apk-uninstall-package"></div>
+      <p id="apk-uninstall-note" class="field-hint">دستگاه‌های مورد نظر را انتخاب کن. فایل APK در کتابخانه می‌ماند.</p>
+      <div class="apk-uninstall-toolbar"><label class="check-label"><input id="apk-uninstall-select-all" type="checkbox" disabled> انتخاب همهٔ نصب‌شده‌ها</label><button id="apk-uninstall-refresh" type="button" class="button plain compact">بررسی دوباره</button></div>
+      <p id="apk-uninstall-status" class="field-hint" role="status" aria-live="polite"></p>
+      <p id="apk-uninstall-error" class="form-error" role="alert" hidden></p>
+      <ul id="apk-uninstall-devices" class="apk-uninstall-devices" aria-label="وضعیت نصب روی دستگاه‌ها" aria-busy="false"></ul>
+    </div>
+    <form id="apk-uninstall-form" class="form-actions apk-uninstall-actions"><span id="apk-uninstall-count" class="field-hint" aria-live="polite">هیچ دستگاهی انتخاب نشده است.</span><button id="apk-uninstall-submit" type="submit" class="button danger" disabled>حذف از انتخاب‌شده‌ها</button><button type="button" data-close="apk-uninstall-dialog" class="button secondary">انصراف</button></form>
+  </dialog>
+
+  <dialog id="confirm-dialog" class="dialog confirm-dialog" aria-labelledby="confirm-title">
+    <div class="dialog-heading"><div><h2 id="confirm-title">تأیید عملیات</h2><p id="confirm-message"></p></div><button type="button" data-close="confirm-dialog" class="icon-button" aria-label="بستن">×</button></div>
+    <form method="dialog" class="form-actions padded"><button value="confirm" id="confirm-submit" class="button danger" type="submit">تأیید</button><button value="cancel" class="button secondary" type="submit" autofocus>انصراف</button></form>
+  </dialog>
+
+  <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="false"></div>
+</body>
+</html>

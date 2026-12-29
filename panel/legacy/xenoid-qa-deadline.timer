@@ -1,0 +1,10 @@
+[Unit]
+Description=Check repeating QA iteration deadlines
+
+[Timer]
+OnActiveSec=5s
+OnUnitInactiveSec=15s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

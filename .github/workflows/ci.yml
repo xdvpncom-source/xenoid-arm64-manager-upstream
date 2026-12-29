@@ -74,3 +74,35 @@ jobs:
         run: python tests/native/host-vm-payload/run.py "$GITHUB_WORKSPACE/native-core"
       - name: Verify bounded filesystem readiness and runtime fencing
         run: python tests/native/statfs-readiness/run.py "$GITHUB_WORKSPACE/native-core"
+
+  panel:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and verify fresh panel release
+        run: |
+          /usr/bin/python3 -IB panel/release.py "$RUNNER_TEMP/assets"
+          cd "$RUNNER_TEMP/assets"
+          sha256sum --strict -c SHA256SUMS
+          bash -n install-panel.sh
+          mkdir unpack
+          tar -xzf xenoid-panel-v1.1.0.tar.gz -C unpack
+          bash unpack/install.sh --check
+      - name: Install on a disposable Ubuntu system and verify both timers
+        run: |
+          cd "$RUNNER_TEMP/assets"
+          sudo bash unpack/install.sh
+          for unit in xenoid-fleet-panel xenoid-fleet-control xenoid-fleet-https xenoid-qa-recovery.timer xenoid-vpn-health.timer; do
+            systemctl is-enabled "$unit"
+            systemctl is-active "$unit"
+          done
+          sudo /usr/bin/python3 -IB "$GITHUB_WORKSPACE/panel/tests/smoke.py"
+          sudo bash unpack/install.sh && exit 1 || test "$?" -eq 3
+          sudo /usr/bin/python3 -IB "$GITHUB_WORKSPACE/panel/tests/smoke.py"
+      - name: Check worker compatibility, authentication, Stop, and refusal to overwrite
+        run: /opt/xenoid-fleet-panel/current/venv/bin/python -B -m unittest discover -s panel/tests -v
