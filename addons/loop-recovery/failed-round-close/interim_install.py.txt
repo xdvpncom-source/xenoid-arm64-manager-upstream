@@ -1,0 +1,137 @@
+# Called under the original installer lock, after the target host workers drain.
+def _failed_round_install(base, files, overlays, *, owner=0):
+    import secrets
+    pins = @PINS@
+    old_pins = @OLD_PINS@
+    package = @PACKAGE@
+    old_package = @OLD_PACKAGE@
+    suffix_bytes = @SUFFIX_BYTES@
+    names = ('script_host.py', 'system_contract.py', 'system_anr_close.py', 'worker_input.py')
+    archive_name = '.failed-round-close-backup-' + package
+    receipt_name = '.failed-round-close-publication-' + package + '.json'
+    def need(ok, reason):
+        if not ok:
+            raise RuntimeError('failed_round_install_' + reason)
+    def encoded(value):
+        return (json.dumps(value, sort_keys=True, separators=(',', ':')) + '\n').encode()
+    def stamp(info):
+        return (info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_gid,
+                info.st_nlink, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+    def meta(info):
+        return {'device': info.st_dev, 'inode': info.st_ino, 'mode': oct(stat.S_IMODE(info.st_mode)),
+                'uid': info.st_uid, 'gid': info.st_gid, 'links': info.st_nlink,
+                'bytes': info.st_size, 'mtime_ns': info.st_mtime_ns, 'ctime_ns': info.st_ctime_ns}
+    def read(path):
+        first = path.lstat()
+        need(stat.S_ISREG(first.st_mode) and first.st_uid == owner and first.st_nlink == 1
+             and not first.st_mode & 0o022 and first.st_size <= 4 * 1024 * 1024, 'untrusted_file')
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'rb') as stream:
+            opened = os.fstat(stream.fileno()); data = stream.read(4 * 1024 * 1024 + 1)
+            after = os.fstat(stream.fileno())
+        need(stamp(first) == stamp(opened) == stamp(after) == stamp(path.lstat())
+             and len(data) == first.st_size, 'changed_file')
+        return data, dict(meta(first), sha256=hashlib.sha256(data).hexdigest())
+    root = base.lstat()
+    need(stat.S_ISDIR(root.st_mode) and root.st_uid == owner and not root.st_mode & 0o022, 'untrusted_root')
+    def guard():
+        now = base.lstat()
+        need((now.st_dev, now.st_ino, now.st_mode, now.st_uid, now.st_gid)
+             == (root.st_dev, root.st_ino, root.st_mode, root.st_uid, root.st_gid), 'root_changed')
+    def inventory():
+        guard(); result = {}; total = count = 0
+        def walk(directory, relative='', depth=0):
+            nonlocal total, count
+            need(depth <= 4, 'inventory_depth')
+            for entry in sorted(directory.iterdir(), key=lambda p: p.name):
+                if not relative and entry.name in ('.installer-lock', archive_name, receipt_name):
+                    continue
+                count += 1; need(count <= 2048, 'inventory_count')
+                need(re.fullmatch('[A-Za-z0-9._-]{1,160}', entry.name) is not None, 'inventory_name')
+                key = relative + entry.name; info = entry.lstat()
+                if stat.S_ISDIR(info.st_mode):
+                    need(info.st_uid == owner and not info.st_mode & 0o022, 'untrusted_directory')
+                    result[key] = dict(meta(info), kind='directory'); walk(entry, key + '/', depth + 1)
+                    need(stamp(info) == stamp(entry.lstat()), 'directory_changed')
+                else:
+                    data, observed = read(entry); total += len(data)
+                    need(total <= 64 * 1024 * 1024, 'inventory_bytes')
+                    result[key] = dict(observed, kind='file')
+        walk(base); guard(); return result
+    def sync(directory):
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    def create(path, data, mode=0o600):
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
+        with os.fdopen(fd, 'wb') as stream:
+            os.fchmod(stream.fileno(), mode); stream.write(data); stream.flush(); os.fsync(stream.fileno())
+        need(read(path)[0] == data, 'create_readback'); sync(path.parent)
+    need(all(type(files.get(n)) is str and hashlib.sha256(files[n].encode()).hexdigest() == pin
+             for n, pin in pins.items()), 'payload_changed')
+    need(not set(names) & set(overlays), 'overlay_forbidden')
+    for name, content in files.items():
+        if name in names:
+            continue
+        wanted, mode = overlays[name] if name in overlays else (content.encode(), 0o644 if name.endswith('.json') else 0o755)
+        observed, info = read(base / name)
+        need(observed == wanted and info['mode'] == oct(mode), 'unrelated_file_changed')
+    if os.path.lexists(base / receipt_name):
+        data, _ = read(base / receipt_name); receipt = json.loads(data)
+        need(data == encoded(receipt) and receipt.get('schema') == 'dev.xenoid.failed-round-close-host-publication/v1'
+             and receipt.get('package_sha256') == package and receipt.get('prior_package_sha256') == old_package,
+             'receipt_changed')
+        current = inventory(); need(current == receipt.get('files_after'), 'installed_inventory_changed')
+        need(all(current[n]['sha256'] == pins[n] and current[n]['mode'] == '0o755' for n in names), 'installed_target_changed')
+        archive = base / archive_name
+        need(stat.S_ISDIR(archive.lstat().st_mode) and archive.lstat().st_uid == owner
+             and stat.S_IMODE(archive.lstat().st_mode) == 0o700, 'archive_untrusted')
+        manifest, info = read(archive / 'manifest.json')
+        need(hashlib.sha256(manifest).hexdigest() == receipt['archive_manifest_sha256']
+             and info == receipt['archive_manifest_metadata']
+             and json.loads(manifest) == {'schema': 'dev.xenoid.failed-round-close-before/v1',
+                                         'package_sha256': package, 'files_before': receipt['files_before']}, 'archive_changed')
+        for name in names:
+            data, info = read(archive / name)
+            need(info == receipt['archived_files'][name]
+                 and hashlib.sha256(data).hexdigest() == old_pins[name], 'archive_changed')
+        return receipt
+    need(not os.path.lexists(base / archive_name), 'partial_publication_requires_review')
+    # Exact inverse then the original c40d installer prove the complete existing
+    # publication and all F88/legacy ancestry before any new file is written.
+    previous = dict(files)
+    previous['system_anr_close.py'] = files['system_anr_close.py'].encode()[:-suffix_bytes].decode()
+    previous['script_host.py'] = files['script_host.py'].replace(pins['system_anr_close.py'], old_pins['system_anr_close.py']).replace(pins['worker_input.py'], old_pins['worker_input.py'])
+    previous['worker_input.py'] = files['worker_input.py'].replace(pins['system_anr_close.py'], old_pins['system_anr_close.py'])
+    need(all(hashlib.sha256(previous[n].encode()).hexdigest() == old_pins[n] for n in old_pins), 'inverse_changed')
+    parent = _orphan_permission_install(base, previous, overlays, owner=owner)
+    before = inventory()
+    need(all(before[n]['sha256'] == old_pins[n] and before[n]['mode'] == '0o755' for n in names), 'preimage_changed')
+    archive = base / archive_name; archive.mkdir(mode=0o700); sync(base)
+    manifest = encoded({'schema': 'dev.xenoid.failed-round-close-before/v1', 'package_sha256': package, 'files_before': before})
+    create(archive / 'manifest.json', manifest)
+    saved = {}
+    for name in names:
+        data, info = read(base / name); need(info == {k: v for k, v in before[name].items() if k != 'kind'}, 'preimage_changed')
+        create(archive / name, data); saved[name] = read(archive / name)[1]
+    need(inventory() == before, 'preimage_changed')
+    progress = dict(before)
+    for name in ('system_contract.py', 'system_anr_close.py', 'worker_input.py', 'script_host.py'):
+        guard(); need(inventory() == progress, 'publication_raced')
+        if before[name]['sha256'] == pins[name]:
+            continue
+        temporary = base / ('.failed-round-close-tmp-' + secrets.token_hex(12))
+        create(temporary, files[name].encode(), 0o755)
+        guard(); os.replace(temporary, base / name); sync(base)
+        data, info = read(base / name); need(data == files[name].encode(), 'publication_readback')
+        progress[name] = dict(info, kind='file')
+    after = inventory(); need(after == progress, 'publication_inventory_changed')
+    receipt = {'schema': 'dev.xenoid.failed-round-close-host-publication/v1', 'package_sha256': package,
+               'prior_package_sha256': old_package, 'parent_publication_sha256': hashlib.sha256(encoded(parent)).hexdigest(),
+               'files_before': before, 'files_after': after, 'changed_names': list(names),
+               'archive_manifest_sha256': hashlib.sha256(manifest).hexdigest(),
+               'archive_manifest_metadata': read(archive / 'manifest.json')[1], 'archived_files': saved}
+    create(base / receipt_name, encoded(receipt)); need(inventory() == after, 'receipt_inventory_changed')
+    return receipt

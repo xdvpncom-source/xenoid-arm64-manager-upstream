@@ -1,0 +1,1386 @@
+{
+  "package": "org.example.vpn",
+  "component": "org.example.vpn/com.google.android.gms.ads.AdActivity",
+  "stable": true,
+  "controls": [
+    {
+      "display_id": 0,
+      "window_id": 7701,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Example VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.widget.FrameLayout",
+      "text": "",
+      "content_desc": "",
+      "package": "org.example.vpn",
+      "bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 7701,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Example VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.widget.LinearLayout",
+      "text": "",
+      "content_desc": "",
+      "package": "org.example.vpn",
+      "bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 7701,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Example VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "android:id/content",
+      "class_name": "android.widget.FrameLayout",
+      "text": "",
+      "content_desc": "",
+      "package": "org.example.vpn",
+      "bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 7701,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Example VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.widget.RelativeLayout",
+      "text": "",
+      "content_desc": "",
+      "package": "org.example.vpn",
+      "bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 7701,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Example VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.widget.FrameLayout",
+      "text": "",
+      "content_desc": "",
+      "package": "org.example.vpn",
+      "bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 7701,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Example VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.webkit.WebView",
+      "text": "",
+      "content_desc": "",
+      "package": "org.example.vpn",
+      "bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 7701,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Example VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.webkit.WebView",
+      "text": "",
+      "content_desc": "",
+      "package": "org.example.vpn",
+      "bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 7701,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Example VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.view.View",
+      "text": "",
+      "content_desc": "",
+      "package": "org.example.vpn",
+      "bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 7701,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Example VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "app-interstitial-slot",
+      "class_name": "android.view.View",
+      "text": "",
+      "content_desc": "",
+      "package": "org.example.vpn",
+      "bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 7701,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Example VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "mys-creative",
+      "class_name": "android.view.View",
+      "text": "",
+      "content_desc": "",
+      "package": "org.example.vpn",
+      "bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 7701,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Example VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "mys-wrapper",
+      "class_name": "android.view.View",
+      "text": "",
+      "content_desc": "",
+      "package": "org.example.vpn",
+      "bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 7701,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Example VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "mys-content",
+      "class_name": "android.view.View",
+      "text": "",
+      "content_desc": "",
+      "package": "org.example.vpn",
+      "bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 7701,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Example VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.view.View",
+      "text": "",
+      "content_desc": "",
+      "package": "org.example.vpn",
+      "bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 7701,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Example VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "aurora-portrait-phone",
+      "class_name": "android.view.View",
+      "text": "",
+      "content_desc": "",
+      "package": "org.example.vpn",
+      "bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 7701,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Example VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.widget.TextView",
+      "text": "",
+      "content_desc": "",
+      "package": "org.example.vpn",
+      "bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 7701,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Example VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.widget.Button",
+      "text": "icon_adchoices",
+      "content_desc": "",
+      "package": "org.example.vpn",
+      "bounds": [
+        0,
+        2737,
+        70,
+        2814
+      ],
+      "enabled": true,
+      "clickable": true
+    },
+    {
+      "display_id": 0,
+      "window_id": 7701,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Example VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "mys-progress-bar",
+      "class_name": "android.view.View",
+      "text": "",
+      "content_desc": "",
+      "package": "org.example.vpn",
+      "bounds": [
+        0,
+        0,
+        1440,
+        28
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 7701,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Example VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.view.View",
+      "text": "",
+      "content_desc": "",
+      "package": "org.example.vpn",
+      "bounds": [
+        14,
+        7,
+        1169,
+        24
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 7701,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Example VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.widget.TextView",
+      "text": "",
+      "content_desc": "",
+      "package": "org.example.vpn",
+      "bounds": [
+        14,
+        7,
+        1169,
+        24
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 7701,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Example VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.view.View",
+      "text": "",
+      "content_desc": "",
+      "package": "org.example.vpn",
+      "bounds": [
+        1179,
+        7,
+        1389,
+        24
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 7701,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Example VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.widget.TextView",
+      "text": "",
+      "content_desc": "",
+      "package": "org.example.vpn",
+      "bounds": [
+        1179,
+        7,
+        1379,
+        24
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 7701,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Example VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.view.View",
+      "text": "",
+      "content_desc": "",
+      "package": "org.example.vpn",
+      "bounds": [
+        1400,
+        7,
+        1431,
+        24
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 7701,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Example VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "static-image-endcap-anchor",
+      "class_name": "android.view.View",
+      "text": "",
+      "content_desc": "",
+      "package": "org.example.vpn",
+      "bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 7701,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Example VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.widget.Image",
+      "text": "",
+      "content_desc": "",
+      "package": "org.example.vpn",
+      "bounds": [
+        0,
+        276,
+        1440,
+        2845
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 7701,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Example VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.view.View",
+      "text": "",
+      "content_desc": "",
+      "package": "org.example.vpn",
+      "bounds": [
+        1274,
+        0,
+        1440,
+        171
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 7701,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Example VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.widget.TextView",
+      "text": "",
+      "content_desc": "",
+      "package": "org.example.vpn",
+      "bounds": [
+        1197,
+        0,
+        1440,
+        245
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 7701,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Example VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.view.View",
+      "text": "",
+      "content_desc": "",
+      "package": "org.example.vpn",
+      "bounds": [
+        1074,
+        28,
+        1417,
+        140
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 7701,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Example VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.widget.TextView",
+      "text": "",
+      "content_desc": "",
+      "package": "org.example.vpn",
+      "bounds": [
+        959,
+        0,
+        1440,
+        259
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 7701,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Example VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.widget.TextView",
+      "text": "",
+      "content_desc": "",
+      "package": "org.example.vpn",
+      "bounds": [
+        1074,
+        28,
+        1417,
+        140
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 7701,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Example VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.widget.TextView",
+      "text": "Continue",
+      "content_desc": "",
+      "package": "org.example.vpn",
+      "bounds": [
+        1130,
+        42,
+        1305,
+        126
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 7701,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Example VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.view.View",
+      "text": "",
+      "content_desc": "",
+      "package": "org.example.vpn",
+      "bounds": [
+        1274,
+        0,
+        1440,
+        171
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 7701,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Example VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.widget.Button",
+      "text": "",
+      "content_desc": "",
+      "package": "org.example.vpn",
+      "bounds": [
+        1316,
+        42,
+        1403,
+        126
+      ],
+      "enabled": true,
+      "clickable": true
+    },
+    {
+      "display_id": 0,
+      "window_id": 7701,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Example VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.widget.TextView",
+      "text": "",
+      "content_desc": "",
+      "package": "org.example.vpn",
+      "bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "enabled": true,
+      "clickable": false
+    }
+  ],
+  "truncated": false,
+  "display_id": 0,
+  "navigation_controls": [
+    {
+      "display_id": 0,
+      "window_id": 7705,
+      "window_layer": 1,
+      "window_type": "TYPE_SYSTEM",
+      "window_title": "Navigation bar",
+      "window_bounds": [
+        0,
+        2952,
+        1440,
+        3120
+      ],
+      "window_active": false,
+      "window_focused": false,
+      "resource_id": "com.android.systemui:id/navigation_bar_frame",
+      "class_name": "android.widget.FrameLayout",
+      "text": "",
+      "content_desc": "",
+      "package": "com.android.systemui",
+      "bounds": [
+        0,
+        2952,
+        1440,
+        3120
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 7705,
+      "window_layer": 1,
+      "window_type": "TYPE_SYSTEM",
+      "window_title": "Navigation bar",
+      "window_bounds": [
+        0,
+        2952,
+        1440,
+        3120
+      ],
+      "window_active": false,
+      "window_focused": false,
+      "resource_id": "com.android.systemui:id/navigation_bar_view",
+      "class_name": "android.widget.FrameLayout",
+      "text": "",
+      "content_desc": "",
+      "package": "com.android.systemui",
+      "bounds": [
+        0,
+        2952,
+        1440,
+        3120
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 7705,
+      "window_layer": 1,
+      "window_type": "TYPE_SYSTEM",
+      "window_title": "Navigation bar",
+      "window_bounds": [
+        0,
+        2952,
+        1440,
+        3120
+      ],
+      "window_active": false,
+      "window_focused": false,
+      "resource_id": "com.android.systemui:id/navigation_inflater",
+      "class_name": "android.widget.FrameLayout",
+      "text": "",
+      "content_desc": "",
+      "package": "com.android.systemui",
+      "bounds": [
+        0,
+        2952,
+        1440,
+        3120
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 7705,
+      "window_layer": 1,
+      "window_type": "TYPE_SYSTEM",
+      "window_title": "Navigation bar",
+      "window_bounds": [
+        0,
+        2952,
+        1440,
+        3120
+      ],
+      "window_active": false,
+      "window_focused": false,
+      "resource_id": "com.android.systemui:id/horizontal",
+      "class_name": "android.widget.FrameLayout",
+      "text": "",
+      "content_desc": "",
+      "package": "com.android.systemui",
+      "bounds": [
+        0,
+        2952,
+        1440,
+        3120
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 7705,
+      "window_layer": 1,
+      "window_type": "TYPE_SYSTEM",
+      "window_title": "Navigation bar",
+      "window_bounds": [
+        0,
+        2952,
+        1440,
+        3120
+      ],
+      "window_active": false,
+      "window_focused": false,
+      "resource_id": "com.android.systemui:id/nav_buttons",
+      "class_name": "android.widget.FrameLayout",
+      "text": "",
+      "content_desc": "",
+      "package": "com.android.systemui",
+      "bounds": [
+        28,
+        2952,
+        1412,
+        3120
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 7705,
+      "window_layer": 1,
+      "window_type": "TYPE_SYSTEM",
+      "window_title": "Navigation bar",
+      "window_bounds": [
+        0,
+        2952,
+        1440,
+        3120
+      ],
+      "window_active": false,
+      "window_focused": false,
+      "resource_id": "com.android.systemui:id/ends_group",
+      "class_name": "android.widget.LinearLayout",
+      "text": "",
+      "content_desc": "",
+      "package": "com.android.systemui",
+      "bounds": [
+        28,
+        2952,
+        1412,
+        3120
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 7705,
+      "window_layer": 1,
+      "window_type": "TYPE_SYSTEM",
+      "window_title": "Navigation bar",
+      "window_bounds": [
+        0,
+        2952,
+        1440,
+        3120
+      ],
+      "window_active": false,
+      "window_focused": false,
+      "resource_id": "",
+      "class_name": "android.widget.RelativeLayout",
+      "text": "",
+      "content_desc": "",
+      "package": "com.android.systemui",
+      "bounds": [
+        28,
+        2952,
+        166,
+        3120
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 7705,
+      "window_layer": 1,
+      "window_type": "TYPE_SYSTEM",
+      "window_title": "Navigation bar",
+      "window_bounds": [
+        0,
+        2952,
+        1440,
+        3120
+      ],
+      "window_active": false,
+      "window_focused": false,
+      "resource_id": "",
+      "class_name": "android.widget.RelativeLayout",
+      "text": "",
+      "content_desc": "",
+      "package": "com.android.systemui",
+      "bounds": [
+        166,
+        2952,
+        442,
+        3120
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 7705,
+      "window_layer": 1,
+      "window_type": "TYPE_SYSTEM",
+      "window_title": "Navigation bar",
+      "window_bounds": [
+        0,
+        2952,
+        1440,
+        3120
+      ],
+      "window_active": false,
+      "window_focused": false,
+      "resource_id": "com.android.systemui:id/back",
+      "class_name": "android.widget.ImageView",
+      "text": "",
+      "content_desc": "Back",
+      "package": "com.android.systemui",
+      "bounds": [
+        166,
+        2952,
+        442,
+        3120
+      ],
+      "enabled": true,
+      "clickable": true
+    },
+    {
+      "display_id": 0,
+      "window_id": 7705,
+      "window_layer": 1,
+      "window_type": "TYPE_SYSTEM",
+      "window_title": "Navigation bar",
+      "window_bounds": [
+        0,
+        2952,
+        1440,
+        3120
+      ],
+      "window_active": false,
+      "window_focused": false,
+      "resource_id": "",
+      "class_name": "android.widget.RelativeLayout",
+      "text": "",
+      "content_desc": "",
+      "package": "com.android.systemui",
+      "bounds": [
+        996,
+        2952,
+        1273,
+        3120
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 7705,
+      "window_layer": 1,
+      "window_type": "TYPE_SYSTEM",
+      "window_title": "Navigation bar",
+      "window_bounds": [
+        0,
+        2952,
+        1440,
+        3120
+      ],
+      "window_active": false,
+      "window_focused": false,
+      "resource_id": "com.android.systemui:id/recent_apps",
+      "class_name": "android.widget.ImageView",
+      "text": "",
+      "content_desc": "Overview",
+      "package": "com.android.systemui",
+      "bounds": [
+        996,
+        2952,
+        1273,
+        3120
+      ],
+      "enabled": true,
+      "clickable": true
+    },
+    {
+      "display_id": 0,
+      "window_id": 7705,
+      "window_layer": 1,
+      "window_type": "TYPE_SYSTEM",
+      "window_title": "Navigation bar",
+      "window_bounds": [
+        0,
+        2952,
+        1440,
+        3120
+      ],
+      "window_active": false,
+      "window_focused": false,
+      "resource_id": "",
+      "class_name": "android.widget.RelativeLayout",
+      "text": "",
+      "content_desc": "",
+      "package": "com.android.systemui",
+      "bounds": [
+        1273,
+        2952,
+        1412,
+        3120
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 7705,
+      "window_layer": 1,
+      "window_type": "TYPE_SYSTEM",
+      "window_title": "Navigation bar",
+      "window_bounds": [
+        0,
+        2952,
+        1440,
+        3120
+      ],
+      "window_active": false,
+      "window_focused": false,
+      "resource_id": "com.android.systemui:id/center_group",
+      "class_name": "android.widget.LinearLayout",
+      "text": "",
+      "content_desc": "",
+      "package": "com.android.systemui",
+      "bounds": [
+        580,
+        2952,
+        860,
+        3120
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 7705,
+      "window_layer": 1,
+      "window_type": "TYPE_SYSTEM",
+      "window_title": "Navigation bar",
+      "window_bounds": [
+        0,
+        2952,
+        1440,
+        3120
+      ],
+      "window_active": false,
+      "window_focused": false,
+      "resource_id": "com.android.systemui:id/home",
+      "class_name": "android.widget.ImageView",
+      "text": "",
+      "content_desc": "Home",
+      "package": "com.android.systemui",
+      "bounds": [
+        580,
+        2952,
+        860,
+        3120
+      ],
+      "enabled": true,
+      "clickable": true
+    }
+  ],
+  "windows": [
+    {
+      "display_id": 0,
+      "window_id": 7705,
+      "window_layer": 1,
+      "window_type": "TYPE_SYSTEM",
+      "window_title": "Navigation bar",
+      "window_bounds": [
+        0,
+        2952,
+        1440,
+        3120
+      ],
+      "window_active": false,
+      "window_focused": false,
+      "root_node_present_in_XML": true,
+      "root_package": "com.android.systemui",
+      "raw_node_count": 14
+    },
+    {
+      "display_id": 0,
+      "window_id": 7701,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Example VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "root_node_present_in_XML": true,
+      "root_package": "org.example.vpn",
+      "raw_node_count": 33
+    }
+  ],
+  "focus_observation": {
+    "schema": "xenoid.wm-focus-observation/v1",
+    "exact_match": true,
+    "basis": "independent_wm_focus_pair",
+    "display_id": 0,
+    "token": "abc123",
+    "user": 0,
+    "package": "org.example.vpn",
+    "component": "org.example.vpn/com.google.android.gms.ads.AdActivity",
+    "geometry_match": true,
+    "geometry": [
+      1440,
+      3120,
+      0
+    ],
+    "elapsed_seconds": 0.2,
+    "hierarchy_state": "available",
+    "application_windows": 1,
+    "active_application_windows": 1,
+    "node_age_basis": "within_stock_collection_interval"
+  }
+}

@@ -1,6 +1,7 @@
 """Offline tests for terminal failures associated with a timed-out QA attempt."""
 from contextlib import ExitStack, nullcontext
 import json
+import hashlib
 from pathlib import Path
 import sqlite3
 import sys
@@ -133,6 +134,16 @@ class TimeoutRecovery(unittest.TestCase):
                 with self.assertRaises(host.Blocked):
                     host.check_event(self.db, self.row, detail + " changed")
 
+    def test_license_or_explicit_block_is_not_hidden_by_cleanup_failure(self):
+        for marker in ("QA blocked: Google Play license check requires attention",
+                       "Iteration 7 exited with status 78 (see script output)"):
+            with self.subTest(marker=marker):
+                self.db.execute("DELETE FROM events")
+                self.events(7, ("output", marker))
+                self.history(CLEANUP)
+                with self.assertRaisesRegex(host.Blocked, "nonretryable_exit"):
+                    host.check_event(self.db, self.row, CLEANUP)
+
     def test_reader_reappears_on_second_scan(self):
         for detail in (READBACK, CLEANUP):
             with self.subTest(detail=detail):
@@ -169,6 +180,57 @@ class TimeoutRecovery(unittest.TestCase):
         self.identity._terminal_worker.side_effect = [None, RuntimeError("identity_terminal_worker_active")]
         with self.assertRaisesRegex(RuntimeError, "identity_terminal_worker_active"):
             self.preflight(CLEANUP)
+
+    def test_terminal_history_is_rechecked_after_worker_exit(self):
+        self.history(CLEANUP)
+        def late_exit():
+            self.db.execute('PRAGMA query_only=OFF')
+            self.events(8, ('output', 'QA blocked: Google Play license check requires attention'))
+            self.db.execute('PRAGMA query_only=ON')
+        calls = 0
+        def worker(*args):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                late_exit()
+        self.identity._terminal_worker.side_effect = worker
+        with self.assertRaisesRegex(host.Blocked, 'nonretryable_exit'):
+            self.preflight(CLEANUP)
+
+    def test_assigned_optional_property_presence_must_match_both_live_reads(self):
+        source = 'reviewed assigned fixture'
+        self.config.update(source=source, interval=10)
+        self.row = ('run', 'failed', 8, json.dumps(self.config))
+        self.db.execute('UPDATE runs SET config=?', (self.row[3],))
+        self.events(8, host.ASSIGNED_READ_FAILURES[0], host.ASSIGNED_RETRY_COOLDOWN,
+                    ('error', host.READER))
+        actual = ({'serial': '', 'hostname': ''}, {'model': 'fixture'})
+        with patch.dict(host.ASSIGNED_WORKFLOWS, {hashlib.sha256(source.encode()).hexdigest(): 'previous'}, clear=True), \
+                patch.object(host, 'observe_assigned_reader', side_effect=[
+                    (*actual, {'serial': False, 'hostname': False}),
+                    (*actual, {'serial': True, 'hostname': False})]), \
+                self.assertRaisesRegex(host.Blocked, 'unstable_readback'):
+            host.prove_idle(self.h, self.identity, self.db, self.folder, 9,
+                            self.row, self.config, host.READER, official_helpers=True)
+        self.identity.observe.assert_not_called()
+
+    def test_forward_repair_needs_explicit_mode_and_does_not_replace_identity_proof(self):
+        source = 'reviewed assigned fixture'
+        self.config.update(source=source, interval=10)
+        self.row = ('run', 'failed', 8, json.dumps(self.config))
+        self.db.execute('UPDATE runs SET config=?', (self.row[3],))
+        self.events(8, host.ASSIGNED_READ_FAILURES[0], host.ASSIGNED_RETRY_COOLDOWN, ('error', host.READER))
+        with patch.dict(host.ASSIGNED_WORKFLOWS, {hashlib.sha256(source.encode()).hexdigest(): 'previous'}, clear=True), \
+                patch.object(host, 'restore_missing_forward') as forward, \
+                patch.object(host, 'observe_assigned_reader', return_value=({'serial': ''}, {}, {'serial': False})) as observe:
+            host.prove_idle(self.h, self.identity, self.db, self.folder, 9,
+                            self.row, self.config, host.READER, official_helpers=True)
+            forward.assert_not_called()
+            observe.side_effect = host.Blocked('identity_location_epoch_unverified')
+            with self.assertRaisesRegex(host.Blocked, 'identity_location_epoch_unverified'):
+                host.prove_idle(self.h, self.identity, self.db, self.folder, 9,
+                                self.row, self.config, host.READER, official_helpers=True, repair_forward=True)
+            forward.assert_called_once()
 
 
 if __name__ == "__main__":

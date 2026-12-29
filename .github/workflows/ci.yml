@@ -19,7 +19,15 @@ jobs:
         run: python -m unittest discover -s tests -v
       - run: python -m unittest discover -s nativebundle/tests -v
       - run: python -m unittest discover -s addons/loop-recovery -v
-      - run: cd addons/loop-recovery && sha256sum --check SHA256SUMS
+      - name: Verify the assigned loop and each recovery stage
+        run: |
+          (cd addons/assigned-vpn && sha256sum --check SHA256SUMS)
+          (cd addons/loop-recovery && sha256sum --check SHA256SUMS)
+          for stage in system-anr-close orphan-permission-task failed-round-close
+          do
+            (cd "addons/loop-recovery/$stage" && sha256sum --check SHA256SUMS)
+            python -B -W error -m unittest discover -s "addons/loop-recovery/$stage" -v
+          done
       - run: python -m unittest discover -s addons/host-log-retention -v
       - run: cd addons/host-log-retention && sha256sum --check SHA256SUMS
       - run: python -m unittest discover -s addons/proxy-bootstrap-route -v

@@ -1,0 +1,163 @@
+
+
+# Preserve shell escapes at the subprocess boundary; a Python NUL is not a shell escape.
+def assigned_main(broker,manager,deadline,identity):
+    script=r'''set -eu
+p=$(pidof "$1")
+case "$p" in ''|*[!0-9]*) exit 1;; esac
+printf '%s\n' "$p"
+tr '\000' '\n' < "/proc/$p/cmdline" | head -n 1
+awk '/^Uid:/ {print $2,$3,$4,$5}' "/proc/$p/status"
+cat "/proc/$p/stat"
+'''
+    lines=read(broker,manager,['sh','-c',script,'assigned-anr-main',identity['package']],deadline).splitlines()
+    need(len(lines)==4 and re.fullmatch('[1-9][0-9]*',lines[0])and lines[1]==identity['package']and lines[2].split()==[str(identity['uid'])]*4,'assigned_cleanup_main_unproved')
+    fields=lines[3].rpartition(')')[2].split()
+    need(lines[3].startswith(lines[0]+' (')and len(fields)>19 and fields[0]not in('Z','X')and fields[19].isdigit(),'assigned_cleanup_main_unproved')
+    return {'pid':int(lines[0]),'start_ticks':int(fields[19]),'uid':identity['uid'],'cmdline_package_match':True}
+
+
+# Error-only successor. The complete c40d helper above remains byte-identical.
+FAILED_ROUND_COMMAND_SOURCE = @COMMAND_SOURCE@
+FAILED_ROUND_COMMAND_SHA = @COMMAND_SHA@
+
+
+def failed_round_command_module():
+    need(hashlib.sha256(FAILED_ROUND_COMMAND_SOURCE).hexdigest() == FAILED_ROUND_COMMAND_SHA,
+         'failed_round_command_changed')
+    module = types.ModuleType('reviewed_failed_round_command')
+    exec(compile(FAILED_ROUND_COMMAND_SOURCE, '<reviewed-failed-round-command>', 'exec'), module.__dict__)
+    return module
+
+
+def _failed_round_cleanup_stage(h, broker, folder, number, config, iteration, *,
+                               clock=time.monotonic, current_check=current,
+                               claims_factory=AssignedClaims, recovery_end=None):
+    deadline = min(clock() + 15, recovery_end if recovery_end is not None else float('inf'))
+    claim = result = None
+    def check():
+        current_check(folder, config, broker, deadline, iteration)
+    try:
+        need(eligible(config) and getattr(broker, '_ui_reader', None) is None,
+             'failed_round_ineligible_or_reader_present')
+        need(broker.container_id == config['expected_container_id'], 'failed_round_runtime_changed')
+        try:
+            predecessor_before_round(history(folder, config, deadline), iteration, config['interval'])
+        except (ValueError, RuntimeError):
+            return {'schema': SCHEMA, 'stage': 'failed_round_cleanup', 'status': 'not_applicable', 'input_sent': False}
+        with broker.owned_manager(deadline=deadline) as manager:
+            def proof():
+                started = clock()
+                check()
+                display = read(broker, manager, ['dumpsys', 'window', 'displays'], deadline)
+                focus = h.foreground_window(display, 0)
+                package = resolve_package(h, broker, manager, deadline, config)
+                if (not focus or focus[1] != '0' or focus[2] != package
+                        or 'com.pairip.licensecheck.LicenseActivity' in display):
+                    return None
+                need(re.fullmatch('[a-fA-F0-9]{1,32}', focus[0])
+                     and re.fullmatch(r'[A-Za-z0-9_.$]+', focus[3]), 'failed_round_focus_unproved')
+                identity = apk(broker, manager, deadline, config, h, package=package)
+                try:
+                    app = assigned_main(broker, manager, deadline, identity)
+                except (ValueError, RuntimeError) as error:
+                    if str(error) == 'assigned_cleanup_main_unproved':
+                        return None
+                    raise
+                guest = guest_record(broker, manager, deadline)
+                platform = producer(broker, manager, deadline)
+                need(platform['init_pid'] == guest['init_pid']
+                     and platform['init_start_ticks'] == guest['init_start_ticks'], 'failed_round_guest_changed')
+                epoch = manager._userspace_runtime_epoch(deadline=deadline)
+                need(type(epoch) is str and re.fullmatch('[a-f0-9]{64}', epoch), 'failed_round_epoch_unproved')
+                failed = predecessor_before_round(history(folder, config, deadline), iteration, config['interval'])
+                drain = {**worker_drain(deadline), **no_reader(guest, deadline)}
+                check()
+                need(clock() - started <= 8, 'failed_round_proof_stale')
+                return {'schema': 'dev.xenoid.failed-round-assigned-current-proof/v1',
+                        'target': {'device_id': number, 'run_id': config['run_id'], 'container_id': broker.container_id},
+                        'package': package, 'runtime_epoch': epoch, 'config_sha256': digest(config),
+                        'apk': {k: v for k, v in identity.items() if k not in ('package', 'assignment_id')},
+                        'app': app, 'focus': 'Window{' + focus[0] + ' u0 ' + package + '/' + focus[3] + '}',
+                        'guest': guest, 'assignment': dict(config['assigned_apk']),
+                        'failed_predecessor': failed, 'drain': drain, 'producer_sha256': digest(platform)}
+            first = proof()
+            if first is None:
+                return {'schema': SCHEMA, 'stage': 'failed_round_cleanup', 'status': 'not_applicable', 'input_sent': False}
+            claims = claims_factory(folder)
+            key = digest({'purpose': 'completed_failed_round_app_cleanup',
+                          'container_id': broker.container_id, 'runtime_epoch': first['runtime_epoch'],
+                          'package': first['package'], 'apk_sha256': first['apk']['sha256'],
+                          'app_pid': first['app']['pid'], 'app_start_ticks': first['app']['start_ticks']})
+            if claims.exists(key) or prior_app_claim(claims, first, deadline):
+                return {'schema': SCHEMA, 'stage': 'failed_round_cleanup', 'status': 'already_consumed', 'input_sent': False}
+            second = proof()
+            need(second is not None and encoded(second) == encoded(first), 'failed_round_proof_changed')
+            pure = failed_round_command_module()
+            previous = cleanup_command_module()
+            plan = pure.command(second, deadline, previous.SCRIPT, previous.WRAPPER, clock=clock)
+            check()
+            need(not prior_app_claim(claims, second, deadline), 'failed_round_prior_lifetime_claim')
+            intent = {'schema': 'dev.xenoid.failed-round-cleanup-intent/v1',
+                      'purpose': 'completed_failed_round_app_cleanup',
+                      'static': {k: v for k, v in second.items() if k != 'failed_predecessor'},
+                      'failed_predecessor': second['failed_predecessor'],
+                      'script_sha256': plan['script_sha256'], 'maximum_budget_seconds': plan['timeout']}
+            check()
+            claim = claims.consume(key, intent)
+            if claim is None:
+                return {'schema': SCHEMA, 'stage': 'failed_round_cleanup', 'status': 'already_consumed', 'input_sent': False}
+            result = {'schema': SCHEMA, 'stage': 'failed_round_cleanup', 'status': 'unconfirmed',
+                      'input_sent': None, 'ui_input_sent': False, 'claim': claim, 'claim_consumed': True,
+                      'dispatch_attempted': False, 'command_acknowledged': None, 'app_data_cleared': False}
+            actual = pure.command(second, deadline, previous.SCRIPT, previous.WRAPPER, clock=clock)
+            need(actual['script_sha256'] == plan['script_sha256']
+                 and actual['timeout'] <= plan['timeout'], 'failed_round_dispatch_plan_changed')
+            result['dispatch_attempted'] = True
+            reply = broker.native_display_exec(manager, actual['args'], deadline=deadline)
+            need(type(reply.returncode) is int and type(reply.stdout) is bytes
+                 and len(reply.stdout) <= 16384, 'failed_round_reply_invalid')
+            result.update(native_returncode=reply.returncode, stdout_sha256=hashlib.sha256(reply.stdout).hexdigest(),
+                          stdout_bytes=len(reply.stdout))
+            if reply.returncode == 0 and reply.stdout == b'CLEANUP_CLOSED\n':
+                result.update(command_acknowledged=True, input_sent=True)
+                # The shell's ACK is not sufficient: confirm every assigned UID/name process is gone.
+                gone = absence(second['guest'], dict(second['apk'], package=second['package']), deadline)
+                check()
+                result.update(status='assigned_closed', assigned_absence=gone)
+            elif reply.returncode == 0 and reply.stdout in (b'CLEANUP_CHANGED\n', b'CLEANUP_SKIPPED\n', b'CLEANUP_LICENSE\n'):
+                result.update(status='not_closed', input_sent=False, command_acknowledged=False)
+        return result
+    except Exception as error:
+        if isinstance(error, getattr(h, 'RuntimeIdentityError', ())):
+            raise
+        reason = str(error)
+        reason = reason if re.fullmatch('[a-z0-9_]{1,120}', reason) else 'failed_round_cleanup_' + type(error).__name__.casefold()
+        if result is None:
+            result = {'schema': SCHEMA, 'stage': 'failed_round_cleanup', 'status': 'blocked', 'input_sent': False,
+                      'ui_input_sent': False, 'claim': claim}
+        result['reason'] = reason
+        return result
+    finally:
+        if claim is not None and result is not None:
+            try:
+                claims.result(claim, result)
+            except Exception:
+                result['result_record_error'] = 'failed_round_result_record_unconfirmed'
+
+
+_failed_round_previous_pre_round = pre_round
+
+
+def pre_round(h, broker, folder, number, config, iteration, contract, *, clock=time.monotonic,
+              current_check=current, claims_factory=Claims, assigned_claims_factory=AssignedClaims):
+    recovery_end = clock() + 30
+    result = _failed_round_previous_pre_round(h, broker, folder, number, config, iteration, contract,
+                                             clock=clock, current_check=current_check,
+                                             claims_factory=claims_factory,
+                                             assigned_claims_factory=assigned_claims_factory)
+    if result.get('status') != 'not_applicable':
+        return result
+    return _failed_round_cleanup_stage(h, broker, folder, number, config, iteration,
+                                      clock=clock, current_check=current_check,
+                                      claims_factory=assigned_claims_factory, recovery_end=recovery_end)

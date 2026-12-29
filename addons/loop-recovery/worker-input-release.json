@@ -1,0 +1,26 @@
+{
+  "bundle_id": "3461ebc2f2a87b2ce35e22165b0c86695949953ba05e053da3ae2a3e012de9e7",
+  "controller": {
+    "after": "fd2ef802733ce7fe3f6e88d10616228f653b3ec198d3b456c88f8e2281ce47c2",
+    "before": "7c128a0bd654c2b76dc3f10cbeeb4c5669f18202a0bd108db97b7f3c2e82b968"
+  },
+  "files": {
+    "compatibility.py": "10e0e3f58f1bb67396aaa5b732d7c0f27a01d3c3dfe776b08aa5da217f6377cf",
+    "host.py": "9cc9ec47710e15935eba408368c7065cc8e6bc05bb42ff1b46c633505f3183d8",
+    "waiting_input.py": "be285dfccb0f265c0a49c862033b129dac9c7b4e009deaed5f70867f95fb0733",
+    "worker_controller_patch.py": "a1a33a64a542d8b116a1da9716cbc6531527aac42204464aa8679a0cf63bc7ea",
+    "worker_distribution.py": "c49e061342a242c23b1433d75f4b735d7e7110ed1fd76884399f12f53b8aa4bb",
+    "worker_input.py": "f5c1c5d26c42f300ac49653e1a6befae93a043604fb8c15a9350fecca50804bd",
+    "worker_input_install.py": "2d2e50e5a27070291ff2af768587f946b22ac46dad1d1d51471f334bbff26ab9"
+  },
+  "helpers": {
+    "waiting_input.py": "be285dfccb0f265c0a49c862033b129dac9c7b4e009deaed5f70867f95fb0733",
+    "worker_input.py": "f5c1c5d26c42f300ac49653e1a6befae93a043604fb8c15a9350fecca50804bd"
+  },
+  "schema": "dev.xenoid.worker-input-release/v1",
+  "sdk_sha256": "81ff66240a912dfbaa65b295e4a2c99dfa4603764a2e8d6102f8e5127825099a",
+  "workers": {
+    "b220ebf4e754f3dcae3cf9d3349ac9a8d050434eae8a28e99a8fff06dd7c56fa": "7ce4bf23dc4e1d68d15123dbc2ca3d6d3881e32c12f1619bfaeb60e8b6eb7d9a",
+    "e6e3980c8d91179b0c10fcb3caf6f9629d531e1d7100b81c7eced5f6b7ddad6f": "6fa00885541754aa40808ba65b9901f90f3c2e9c2482921a2cb2edc8018ea43c"
+  }
+}

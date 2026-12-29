@@ -1,0 +1,17 @@
+{
+  "controller_after": "dafe365e2c7392a92fc1949c2b61da1350a536b29a843de9904c776ce44a6696",
+  "controller_before": "fd2ef802733ce7fe3f6e88d10616228f653b3ec198d3b456c88f8e2281ce47c2",
+  "files": {
+    "compatibility.py": "e50b5276adac4f15cb82294f8791542ab1065dd84b35afc7963db8274b37d93e",
+    "controller_install.py": "87fac48146092318137cefc23ac3a8e13c2928c77f72e35b01893d47192890e7",
+    "device_scripts.py": "dafe365e2c7392a92fc1949c2b61da1350a536b29a843de9904c776ce44a6696",
+    "host.py": "cfb023ab434eb26e039e727f2149dc5e15af54f3752344288e7650f776b3646a",
+    "system_anr_close.py": "0b95a3c7d4efa36a84853a5263c274edd25d6489818600191173388ce488dbc9",
+    "system_contract.py": "586b1b3d4935934144bcde376b941ea88c033056e301165ce78be237af492eb4",
+    "system_worker_input.py": "4b88ca605e5d4e996ba08af343d915043873e2b1a9bdba8909e59dc63e65545f",
+    "worker_distribution.py": "e7a7b26131f46518f24fd3a45f326f33c6b2b804ed8adbb0158a1be4e6fdad79"
+  },
+  "package_sha256": "f88b6feb3907d984b4f2abfe06779d07964fb6b856e3b67be6310272d38d4fea",
+  "runtime_actions": false,
+  "schema": "dev.xenoid.generic-source-release/v1"
+}

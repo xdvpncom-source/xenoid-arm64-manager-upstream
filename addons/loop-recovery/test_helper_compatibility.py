@@ -47,6 +47,7 @@ class HelperCompatibility(unittest.TestCase):
             def __str__(self):
                 return "/fixture/helpers"
         with patch.object(host, "SCRIPTS", Sources()), \
+                patch.object(host, '_worker_input_source', side_effect=lambda value: host.hashlib.sha256(value.read_bytes()).hexdigest()), \
                 patch.object(sys, "path", list(sys.path)), \
                 patch.dict(sys.modules, script_host=self.h, identity_reservations=SimpleNamespace()), \
                 patch.object(host.os, "chdir", side_effect=ReachedNativeSetup):
@@ -86,6 +87,25 @@ class HelperCompatibility(unittest.TestCase):
             with self.subTest(key=key), self.assertRaisesRegex(host.Blocked, "helper_changed"):
                 self.inspect()
             setattr(source, key, original)
+
+    def official_hashes(self, *, changed=None):
+        self.files['script_runtime.py'] = HelperFile(ROOT / 'qa' / 'script_runtime.py')
+        pins = {item.raw: host.OFFICIAL_PINS[name] for name, item in self.files.items()}
+        if changed:
+            pins[self.files[changed].raw] = '0' * 64
+        return lambda raw: SimpleNamespace(hexdigest=lambda: pins[raw])
+
+    def test_exact_official_worker_reader_identity_runtime_bundle_is_admitted(self):
+        with patch.object(host.hashlib, 'sha256', side_effect=self.official_hashes()), \
+                self.assertRaises(ReachedNativeSetup):
+            self.inspect()
+
+    def test_official_bundle_cannot_mix_old_reader_or_changed_runtime(self):
+        for name in ('qa_ui_reader.py', 'script_runtime.py'):
+            with self.subTest(name=name), \
+                    patch.object(host.hashlib, 'sha256', side_effect=self.official_hashes(changed=name)), \
+                    self.assertRaisesRegex(host.Blocked, 'helper_changed'):
+                self.inspect()
 
 
 if __name__ == "__main__":

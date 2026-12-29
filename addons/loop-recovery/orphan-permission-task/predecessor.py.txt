@@ -1,0 +1,34 @@
+    def predecessor(before):
+        require(all(before.get(n,{}).get('sha256')==f88_pins[n]and before[n].get('mode')=='0o755'for n in names),'f88_before_changed')
+        value,meta=read_at(rootfd,f88_receipt);old=json.loads(value)
+        require(meta==before.get(f88_receipt)and value==encode(old)
+            and set(old)=={'schema','package_sha256','worker_before_sha256','worker_after_sha256','files_before','files_after','changed_names','archive','predecessor'}
+            and old['schema']=='dev.xenoid.stale-system-close-host-publication/v2'
+            and old['package_sha256']==f88_package and old['worker_after_sha256']==f88_pins['script_host.py']
+            and old['changed_names']==list(names),'f88_receipt_changed')
+        old_before=old['files_before'];old_after=old['files_after']
+        require({n:v for n,v in before.items()if n not in(f88_receipt,f88_archive)}==old_after
+            and old['worker_before_sha256']==old_before.get('script_host.py',{}).get('sha256')
+            and all(old_after.get(n)==v for n,v in old_before.items()if n not in names)
+            and all(old_after.get(n,{}).get('sha256')==f88_pins[n]for n in names),'f88_inventory_changed')
+        lineage=f88_previous_predecessor(old_before)
+        require(lineage==old['predecessor'],'f88_lineage_changed')
+        fd=os.open(f88_archive,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=rootfd)
+        try:
+            ar=old['archive'];first=directory_meta(fd);current_dir=os.stat(f88_archive,dir_fd=rootfd,follow_symlinks=False)
+            require((current_dir.st_dev,current_dir.st_ino)==(os.fstat(fd).st_dev,os.fstat(fd).st_ino)
+                and first==ar['metadata']and ar['path']==str(base/f88_archive),'f88_archive_changed')
+            manifest,mmeta=read_at(fd,'manifest.json')
+            require(mmeta==ar['manifest_metadata']and hashlib.sha256(manifest).hexdigest()==ar['manifest_sha256']
+                and json.loads(manifest)=={'schema':'dev.xenoid.stale-system-close-host-before/v2','package_sha256':f88_package,'files_before':old_before}
+                and set(ar['files'])=={n for n in names if old_before[n].get('present')is True},'f88_archive_changed')
+            for name,wanted in ar['files'].items():
+                saved,smeta=read_at(fd,name)
+                require(smeta==wanted and hashlib.sha256(saved).hexdigest()==old_before[name]['sha256'],'f88_archive_changed')
+            require(directory_meta(fd)==first,'f88_archive_changed')
+            current_dir=os.stat(f88_archive,dir_fd=rootfd,follow_symlinks=False)
+            require((current_dir.st_dev,current_dir.st_ino)==(os.fstat(fd).st_dev,os.fstat(fd).st_ino),'f88_archive_changed')
+        finally:os.close(fd)
+        return {'kind':'reviewed_complete_f88','package_sha256':f88_package,'worker_sha256':f88_pins['script_host.py'],
+            'worker_input_sha256':f88_pins['worker_input.py'],'publication':{'path':str(base/f88_receipt),'sha256':hashlib.sha256(value).hexdigest(),'metadata':meta},
+            'archive':ar,'predecessor':lineage}

@@ -1,0 +1,760 @@
+{
+  "package": "com.foxivpn.company",
+  "component": "com.foxivpn.company/com.xdvpn.app.MainActivity",
+  "stable": true,
+  "controls": [
+    {
+      "display_id": 0,
+      "window_id": 25798,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Foxi VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.widget.FrameLayout",
+      "text": "",
+      "content_desc": "",
+      "package": "com.foxivpn.company",
+      "bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 25798,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Foxi VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.widget.LinearLayout",
+      "text": "",
+      "content_desc": "",
+      "package": "com.foxivpn.company",
+      "bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 25798,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Foxi VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "android:id/content",
+      "class_name": "android.widget.FrameLayout",
+      "text": "",
+      "content_desc": "",
+      "package": "com.foxivpn.company",
+      "bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 25798,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Foxi VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.widget.FrameLayout",
+      "text": "",
+      "content_desc": "",
+      "package": "com.foxivpn.company",
+      "bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 25798,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Foxi VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.view.View",
+      "text": "",
+      "content_desc": "",
+      "package": "com.foxivpn.company",
+      "bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 25798,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Foxi VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.view.View",
+      "text": "",
+      "content_desc": "",
+      "package": "com.foxivpn.company",
+      "bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 25798,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Foxi VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.view.View",
+      "text": "",
+      "content_desc": "",
+      "package": "com.foxivpn.company",
+      "bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 25798,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Foxi VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.view.View",
+      "text": "",
+      "content_desc": "",
+      "package": "com.foxivpn.company",
+      "bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 25798,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Foxi VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.view.View",
+      "text": "",
+      "content_desc": "",
+      "package": "com.foxivpn.company",
+      "bounds": [
+        0,
+        0,
+        1440,
+        301
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 25798,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Foxi VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.view.View",
+      "text": "",
+      "content_desc": "",
+      "package": "com.foxivpn.company",
+      "bounds": [
+        0,
+        0,
+        1440,
+        301
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 25798,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Foxi VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.view.View",
+      "text": "",
+      "content_desc": "",
+      "package": "com.foxivpn.company",
+      "bounds": [
+        56,
+        116,
+        543,
+        270
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 25798,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Foxi VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.view.View",
+      "text": "",
+      "content_desc": "Foxi VPN",
+      "package": "com.foxivpn.company",
+      "bounds": [
+        56,
+        116,
+        543,
+        270
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 25798,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Foxi VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.widget.Button",
+      "text": "",
+      "content_desc": "Language",
+      "package": "com.foxivpn.company",
+      "bounds": [
+        1230,
+        109,
+        1398,
+        277
+      ],
+      "enabled": true,
+      "clickable": true
+    },
+    {
+      "display_id": 0,
+      "window_id": 25798,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Foxi VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.view.View",
+      "text": "",
+      "content_desc": "",
+      "package": "com.foxivpn.company",
+      "bounds": [
+        0,
+        0,
+        1440,
+        301
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 25798,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Foxi VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.view.View",
+      "text": "",
+      "content_desc": "",
+      "package": "com.foxivpn.company",
+      "bounds": [
+        0,
+        301,
+        1440,
+        2952
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 25798,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Foxi VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.view.View",
+      "text": "",
+      "content_desc": "",
+      "package": "com.foxivpn.company",
+      "bounds": [
+        0,
+        301,
+        1440,
+        2952
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 25798,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Foxi VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.view.View",
+      "text": "",
+      "content_desc": "Connected, 00:38:24\nConnected\n00:38:24",
+      "package": "com.foxivpn.company",
+      "bounds": [
+        56,
+        315,
+        1384,
+        613
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 25798,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Foxi VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.view.View",
+      "text": "",
+      "content_desc": "",
+      "package": "com.foxivpn.company",
+      "bounds": [
+        56,
+        613,
+        1384,
+        641
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 25798,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Foxi VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.widget.Button",
+      "text": "",
+      "content_desc": "Disconnect",
+      "package": "com.foxivpn.company",
+      "bounds": [
+        56,
+        641,
+        1384,
+        1404
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 25798,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Foxi VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.widget.Button",
+      "text": "",
+      "content_desc": "",
+      "package": "com.foxivpn.company",
+      "bounds": [
+        339,
+        641,
+        1102,
+        1404
+      ],
+      "enabled": true,
+      "clickable": true
+    },
+    {
+      "display_id": 0,
+      "window_id": 25798,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Foxi VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.view.View",
+      "text": "",
+      "content_desc": "",
+      "package": "com.foxivpn.company",
+      "bounds": [
+        56,
+        1404,
+        1384,
+        1425
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 25798,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Foxi VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.view.View",
+      "text": "",
+      "content_desc": "Latency 2173 ms",
+      "package": "com.foxivpn.company",
+      "bounds": [
+        56,
+        1425,
+        1384,
+        1495
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 25798,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Foxi VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.view.View",
+      "text": "",
+      "content_desc": "",
+      "package": "com.foxivpn.company",
+      "bounds": [
+        56,
+        1495,
+        1384,
+        1572
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 25798,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Foxi VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.view.View",
+      "text": "",
+      "content_desc": "Selected server\nUS-EAST-VA-1 \u00b7 #232254",
+      "package": "com.foxivpn.company",
+      "bounds": [
+        56,
+        1572,
+        1384,
+        1799
+      ],
+      "enabled": true,
+      "clickable": true
+    }
+  ],
+  "truncated": false,
+  "display_id": 0,
+  "focus_observation": {
+    "schema": "xenoid.wm-focus-observation/v1",
+    "exact_match": true,
+    "basis": "independent_wm_focus_pair",
+    "display_id": 0,
+    "token": "abc123",
+    "user": 0,
+    "package": "com.foxivpn.company",
+    "component": "com.foxivpn.company/com.xdvpn.app.MainActivity",
+    "geometry_match": true,
+    "geometry": [
+      1440,
+      3120,
+      0
+    ],
+    "elapsed_seconds": 5.141286646015942,
+    "hierarchy_read_seconds": 5.138644029037096,
+    "hierarchy_inspection_seconds": 5.141279245028272,
+    "hierarchy_state": "available",
+    "application_windows": 1,
+    "active_application_windows": 1,
+    "node_age_basis": "within_stock_collection_interval"
+  },
+  "windows": [
+    {
+      "display_id": 0,
+      "window_id": 25802,
+      "window_layer": 2,
+      "window_type": "TYPE_SYSTEM",
+      "window_title": "Navigation bar",
+      "window_bounds": [
+        0,
+        2952,
+        1440,
+        3120
+      ],
+      "window_active": false,
+      "window_focused": false,
+      "root_node_present_in_XML": true,
+      "root_package": "com.android.systemui",
+      "raw_node_count": 14
+    },
+    {
+      "display_id": 0,
+      "window_id": 25796,
+      "window_layer": 1,
+      "window_type": "TYPE_SYSTEM",
+      "window_title": "",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        84
+      ],
+      "window_active": false,
+      "window_focused": false,
+      "root_node_present_in_XML": true,
+      "root_package": "com.android.systemui",
+      "raw_node_count": 26
+    },
+    {
+      "display_id": 0,
+      "window_id": 25798,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Foxi VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "root_node_present_in_XML": true,
+      "root_package": "com.foxivpn.company",
+      "raw_node_count": 24
+    }
+  ]
+}

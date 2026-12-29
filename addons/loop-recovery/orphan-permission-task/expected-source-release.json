@@ -1,0 +1,17 @@
+{
+  "controller_after": "90d050b74c5e1403f2d7c98d407986b56a911a565ce2e9dc27036a698fe0565f",
+  "controller_before": "dafe365e2c7392a92fc1949c2b61da1350a536b29a843de9904c776ce44a6696",
+  "files": {
+    "compatibility.py": "c86b81949faceee3e5e75dc81f1d3ff13dc414d37004d0aae454e5b1a579a4db",
+    "controller_install.py": "e23cc30a2b4a6ff5e7814b5119b977f9d02e60a3aa5cc5b42b4043c8f9c9b011",
+    "device_scripts.py": "90d050b74c5e1403f2d7c98d407986b56a911a565ce2e9dc27036a698fe0565f",
+    "host.py": "55c16a1d0b4d2ba21254c78926ef35ce84c43de07a4d48077f59ce77ece03a70",
+    "orphan_system_anr_close.py": "1e61efda707791343536655b9242d934bc962cee4266a9058a5fda05eb836a9d",
+    "orphan_system_contract.py": "586b1b3d4935934144bcde376b941ea88c033056e301165ce78be237af492eb4",
+    "orphan_worker_input.py": "f2c3c6a1385ee75a7f6246c19b3389eea87b8343ce1d9d362861d8d8de690e00",
+    "worker_distribution.py": "d410e69f27ca5981b775c86b362069308c21260e601a722a740ca5f94af6595f"
+  },
+  "package_sha256": "c40dedbaeac03c3d272c38f06d2ca061b9f64c23ecd761108db7b147ca84c262",
+  "runtime_actions": false,
+  "schema": "dev.xenoid.generic-source-release/v1"
+}

@@ -67,6 +67,27 @@ class AssignmentCompatibility(unittest.TestCase):
         self.assertEqual(self.assignment(compat.PREVIOUS_ADAPTIVE_WORKFLOW),
                          (self.revision, self.device))
 
+    def test_permission_source_requires_matching_revision_and_exact_bytes(self):
+        source = (Path(__file__).parent.parent / 'assigned-vpn' / 'assigned_vpn.py').read_bytes()
+        self.assertEqual(hashlib.sha256(source).hexdigest(), compat.ASSIGNED_PERMISSION_WORKFLOW)
+        self.row['version'] = self.revision['version'] = 111
+        self.panel.storage.vault.decrypt.return_value = source
+        self.assertEqual(c.assignment(self.db, self.panel, self.row), (self.revision, self.device))
+        self.panel._eligible_runtime.reset_mock()
+        self.row['version'] = 110
+        self.assertIsNone(c.assignment(self.db, self.panel, self.row))
+        self.panel._eligible_runtime.assert_not_called()
+        self.row['version'] = 111
+        self.panel.storage.vault.decrypt.return_value = source + b'\n'
+        self.assertIsNone(c.assignment(self.db, self.panel, self.row))
+        self.panel._eligible_runtime.assert_not_called()
+
+    def test_preceding_assigned_source_remains_admitted_during_rollout(self):
+        self.assertEqual(compat.ASSIGNED_WORKFLOW,
+                         'fd45292b7012e15063593aaf59aa887ca9876c7f1311a5012b92a8ecd7158b02')
+        self.row['version'] = self.revision['version'] = 110
+        self.assertEqual(self.assignment(compat.ASSIGNED_WORKFLOW), (self.revision, self.device))
+
     def test_unknown_workflow_is_not_admitted(self):
         self.assertIsNone(self.assignment("0" * 64))
         self.panel._eligible_runtime.assert_not_called()
@@ -169,6 +190,16 @@ class PanelCompatibility(unittest.TestCase):
 
     def test_reviewed_real_api_variants_have_exact_expected_dependencies(self):
         expected = {
+            'fd2ef802733ce7fe3f6e88d10616228f653b3ec198d3b456c88f8e2281ce47c2': compat.WORKER_INPUT_BRIDGE_DEPENDENCIES,
+            'ca6f81f2df10272d15795f28a92b5475b7d2912b93cb0a4f9b6b440be86300c1': compat.STALE_SYSTEM_CLOSE_BRIDGE_DEPENDENCIES,
+            'dafe365e2c7392a92fc1949c2b61da1350a536b29a843de9904c776ce44a6696': compat.STALE_SYSTEM_CLOSE_COMPOSED_BRIDGE_DEPENDENCIES,
+            '90d050b74c5e1403f2d7c98d407986b56a911a565ce2e9dc27036a698fe0565f': compat.ORPHAN_PERMISSION_BRIDGE_DEPENDENCIES,
+            '4943e0f6840080f407ba88d23f1ae412cecde0e54aa2267092a9440860eeb4cb': {
+                **compat.ORPHAN_PERMISSION_BRIDGE_DEPENDENCIES,
+                'worker_distribution.py': 'a9224e67e88f364b825a1f0dc65fc94dc4b2c1e6399b1b3f18594dc9cbeefdef',
+                'failed_round_system_anr_close.py': 'a93d9afd54fe357aa14eddb405e07d525f2e15f3a9c28b5f55b2ea56fe3f204d',
+                'failed_round_worker_input.py': 'd77f2b61346cf09b68b6ad66337943fede955bedc1a8ea9e4b405fc47f637580'},
+            '3e620b9d336b0aede492e00b2f3b3cc85c9039cc3a21027194bb24301d68a60c': compat.FAILED_ROUND_BRIDGE_DEPENDENCIES,
             compat.STOP_INTENT_API: compat.OFFICIAL_START_DEPENDENCIES,
             compat.OFFICIAL_START_API: compat.OFFICIAL_START_DEPENDENCIES,
             compat.BASE_API: {},
@@ -199,6 +230,33 @@ class PanelCompatibility(unittest.TestCase):
                                          "dependencies": {"qa_ui_reader.py": self.original_reader, **dependency}})
                 self.assertEqual([entry.args[0].name for entry in read.call_args_list],
                                  ["device_scripts.py", "qa_ui_reader.py", *dependency])
+
+    def assigned_bridge(self, changes=None, missing=None):
+        pins = {'device_scripts.py': compat.STOP_INTENT_API, 'qa_ui_reader.py': self.original_reader,
+                **compat.ASSIGNED_BRIDGE_DEPENDENCIES, **(changes or {})}
+        def read(path, *, owner):
+            if path.name == missing:
+                raise FileNotFoundError(path)
+            return path.name.encode()
+        def digest(raw):
+            return Mock(hexdigest=Mock(return_value=pins.get(raw.decode(), '0' * 64)))
+        with patch.object(compat, 'TRUSTED_PANEL_APIS', self.original_api_variants), \
+                patch.object(compat, 'READER', self.original_reader), \
+                patch.object(compat, '_read', side_effect=read), \
+                patch.object(compat.hashlib, 'sha256', side_effect=digest):
+            return self.validate()
+
+    def test_exact_assigned_bridge_dependency_bundle_is_admitted(self):
+        self.assertEqual(self.assigned_bridge(), {
+            'controller': compat.STOP_INTENT_API,
+            'dependencies': {'qa_ui_reader.py': self.original_reader, **compat.ASSIGNED_BRIDGE_DEPENDENCIES}})
+
+    def test_assigned_bridge_rejects_mixed_missing_and_unreviewed_dependencies(self):
+        for changes, missing in (({'upstream_panel.py': compat.IN_PLACE_STOP_DEPENDENCIES['upstream_panel.py']}, None),
+                                 ({'device_profile_transport.py': '0' * 64}, None),
+                                 ({}, 'maintenance_tail.py')):
+            with self.subTest(changes=changes, missing=missing), self.assertRaisesRegex(RuntimeError, 'dependency_changed'):
+                self.assigned_bridge(changes, missing)
 
     def test_manual_start_must_match_one_complete_release(self):
         key = compat.OFFICIAL_START_API

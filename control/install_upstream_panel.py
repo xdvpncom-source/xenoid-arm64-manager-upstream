@@ -31,14 +31,28 @@ RECOVERY = tuple('addons/loop-recovery/' + name for name in (
     'README.md', 'SHA256SUMS', 'install.sh', 'controller.py', 'compatibility.py',
     'host.py', 'orphan_app.py', 'play.py', 'sleep_token.py',
     'debug_attempts.py', 'debug_host.py', 'debug_recovery.py',
+    'build_upstream.py', 'worker_controller_patch.py', 'worker_input.py', 'waiting_input.py',
+    'system-anr-close/controller_patch.py', 'system-anr-close/install_branch.py.txt',
+    'system-anr-close/system_contract.py', 'system-anr-close/system_worker_input.py',
+    'system-anr-close/system_anr_close.py',
+    'orphan-permission-task/controller_patch.py', 'orphan-permission-task/predecessor.py.txt',
+    'orphan-permission-task/distribution.py', 'orphan-permission-task/orphan_worker_input.py',
+    'orphan-permission-task/system_anr_close.py',
+    'failed-round-close/build_package.py', 'failed-round-close/release.json',
+    'failed-round-close/command.py', 'failed-round-close/stage.py.txt',
+    'failed-round-close/interim_stage.py.txt', 'failed-round-close/interim_install.py.txt',
+    'failed-round-close/native_install.py.txt',
     'xenoid-qa-recovery.service', 'xenoid-qa-recovery.timer'))
+# Reviewed sources only. Packaging never saves a script or selects a host.
+ASSIGNED = tuple('addons/assigned-vpn/' + name for name in (
+    'README.md', 'SHA256SUMS', 'assigned_vpn.py', 'stuck_cleanup.py'))
 RELEASE = HOST + tuple('control/' + x for x in HELPERS if x != 'build_seed.py') + ('install-controller.sh', 'control/install_upstream_panel.py',
                   'control/upstream_panel.py', 'control/upstream_worker.py',
                   'control/apk_upload_progress.py', 'control/apk_progress/upload.js',
                   'control/apk_progress/upload.css',
                   'control/official_start.py', 'addons/start-readiness/controller.py',
                   'addons/start-readiness/device.py',
-                  'control/upstream_regeneration.py', 'README.md', 'LICENSE') + RECOVERY
+                  'control/upstream_regeneration.py', 'README.md', 'LICENSE') + RECOVERY + ASSIGNED
 ORIGINAL = ('jobs.py', 'preview_remote.py', 'device_scripts.py')
 ADDED = ('upstream_panel.py', 'official-host.tar.gz', 'upstream_worker.py', 'upstream_regeneration.py')
 PREVIOUS_ADDED = ('upstream_panel.py', 'official-host.tar.gz', 'upstream_worker.py')

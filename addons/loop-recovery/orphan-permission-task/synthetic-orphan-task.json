@@ -1,0 +1,14 @@
+{
+  "activities": "ACTIVITY MANAGER ACTIVITIES (dumpsys activity activities)\nDisplay #0 (activities from top to bottom):\n  topResumedActivity=ActivityRecord{ab12 u0 com.android.permissioncontroller/com.android.permissioncontroller.permission.ui.GrantPermissionsActivity t74}\n  * Task{aa11 #74 type=standard I=_org.example._assigned/org.example.ui.MainActivity U=0 sz=1}\n    * Hist  #0: ActivityRecord{ab12 u0 com.android.permissioncontroller/com.android.permissioncontroller.permission.ui.GrantPermissionsActivity t74}\n      launchedFromUid=10111 launchedFromPackage=_org.example._assigned launchedFromFeature=null userId=0\n      Intent { act=android.content.pm.action.REQUEST_PERMISSIONS pkg=com.android.permissioncontroller cmp=com.android.permissioncontroller/com.android.permissioncontroller.permission.ui.GrantPermissionsActivity }\n      resultTo=ActivityRecord{ef56 u0 _org.example._assigned/org.example.ui.MainActivity t-1 f}} resultWho=@android:requestPermissions: resultCode=7\n      app=ProcessRecord{dd11 246:com.android.permissioncontroller/u0a155}\n      state=RESUMED finishing=false\n      rootOfTask=true task=Task{aa11 #74 type=standard I=_org.example._assigned/org.example.ui.MainActivity}\n",
+  "focus": "mCurrentFocus=Window{cd34 u0 com.android.permissioncontroller/com.android.permissioncontroller.permission.ui.GrantPermissionsActivity}\nmFocusedApp=ActivityRecord{ab12 u0 com.android.permissioncontroller/com.android.permissioncontroller.permission.ui.GrantPermissionsActivity t74}\n",
+  "identity": {
+    "package": "_org.example._assigned",
+    "path": "/data/app/~~synthetic/_org.example._assigned-test/base.apk",
+    "uid": 10111,
+    "user": 0,
+    "version": 0
+  },
+  "recents": "ACTIVITY MANAGER RECENT TASKS (dumpsys activity recents)\n  * Recent #0: Task{aa11 #74 type=standard I=_org.example._assigned/org.example.ui.MainActivity}\n    userId=0 effectiveUid=u0a111\n    taskId=74 rootTaskId=74\n    intent={flg=0x10000000 cmp=_org.example._assigned/org.example.ui.MainActivity}\n    Activities=[ActivityRecord{ab12 u0 com.android.permissioncontroller/com.android.permissioncontroller.permission.ui.GrantPermissionsActivity t74}]\nVisible recent tasks (most recent first):\n  * RecentTaskInfo #0:\n    id=74 userId=0 hasTask=true\n    baseIntent=Intent { cmp=_org.example._assigned/org.example.ui.MainActivity }\n    realActivity={_org.example._assigned/org.example.ui.MainActivity}\n",
+  "resolved_main": "ActivityInfo:\n  name=org.example.ui.MainActivity\n  packageName=_org.example._assigned\n  targetActivity=null\n  enabled=true exported=true\n  ApplicationInfo:\n    uid=10111\n    packageName=_org.example._assigned\n    versionCode=0\n    sourceDir=/data/app/~~synthetic/_org.example._assigned-test/base.apk\n    splitSourceDirs=null splitNames=null\n",
+  "synthetic": true
+}

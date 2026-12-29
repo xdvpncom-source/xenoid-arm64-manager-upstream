@@ -1,0 +1,40 @@
+{
+  "source": "Sanitized read-only Android capture: permission focus has NO_WINDOW input routing over the assigned AdActivity; UI reader returned no permission controls.",
+  "focus": "mCurrentFocus=Window{a46e1da u0 com.android.permissioncontroller/com.android.permissioncontroller.permission.ui.GrantPermissionsActivity}\nmFocusedApp=ActivityRecord{39081316 u0 com.android.permissioncontroller/.permission.ui.GrantPermissionsActivity t201}",
+  "inputs": "Input Dispatcher State:\n  DispatchEnabled: true\n  DispatchFrozen: false\n  InputFilterEnabled: false\n  FocusedDisplayId: 0\n  FocusedApplications:\n    displayId=0, name='ActivityRecord{39081316 u0 com.android.permissioncontroller/.permission.ui.GrantPermissionsActivity t201}', dispatchingTimeout=5000ms\n  FocusedWindows: <none>\n  FocusRequests:\n    displayId=0, name='a46e1da com.android.permissioncontroller/com.android.permissioncontroller.permission.ui.GrantPermissionsActivity' result='NO_WINDOW'\n  Pointer Capture Requested: false",
+  "activities": "Display #0 (activities from top to bottom):\n    topResumedActivity=ActivityRecord{39081316 u0 com.android.permissioncontroller/.permission.ui.GrantPermissionsActivity t201}\n    * Hist  #2: ActivityRecord{39081316 u0 com.android.permissioncontroller/.permission.ui.GrantPermissionsActivity t201}\n      launchedFromUid=10126 launchedFromPackage=org.example.vpn launchedFromFeature=null userId=0\n      Intent { act=android.content.pm.action.REQUEST_PERMISSIONS flg=0x800000 pkg=com.android.permissioncontroller cmp=com.android.permissioncontroller/.permission.ui.GrantPermissionsActivity (has extras) }\n      resultTo=ActivityRecord{145427666 u0 org.example.vpn/org.example.MainActivity t201} resultWho=@android:requestPermissions: resultCode=240\n    * Hist  #1: ActivityRecord{181284492 u0 org.example.vpn/com.google.android.gms.ads.AdActivity t201}\n      launchedFromUid=10126 launchedFromPackage=org.example.vpn launchedFromFeature=null userId=0\n    * Hist  #0: ActivityRecord{145427666 u0 org.example.vpn/org.example.MainActivity t201}\n      launchedFromUid=2000 launchedFromPackage=com.android.shell launchedFromFeature=null userId=0\n",
+  "uid": 10126,
+  "package": "org.example.vpn",
+  "main": "org.example.vpn/org.example.MainActivity",
+  "window": {
+    "package": "com.android.permissioncontroller",
+    "component": "com.android.permissioncontroller/com.android.permissioncontroller.permission.ui.GrantPermissionsActivity",
+    "stable": true,
+    "controls": [],
+    "truncated": false,
+    "display_id": 0,
+    "focus_observation": {
+      "schema": "xenoid.wm-focus-observation/v1",
+      "exact_match": true,
+      "basis": "independent_wm_focus_pair",
+      "display_id": 0,
+      "token": "a46e1da",
+      "user": 0,
+      "package": "com.android.permissioncontroller",
+      "component": "com.android.permissioncontroller/com.android.permissioncontroller.permission.ui.GrantPermissionsActivity",
+      "geometry_match": true,
+      "geometry": [
+        1440,
+        3120,
+        0
+      ],
+      "elapsed_seconds": 2.213369461998809,
+      "hierarchy_read_seconds": 2.2126313780026976,
+      "hierarchy_inspection_seconds": 2.2133617020153906,
+      "hierarchy_state": "partial_application_window_missing",
+      "application_windows": 1,
+      "active_application_windows": 0,
+      "node_age_basis": "within_stock_collection_interval"
+    }
+  }
+}

@@ -1,0 +1,920 @@
+[
+  {
+    "source": "Read-only notification capture, 2026-12-26 UTC",
+    "package": "com.foxivpn.company",
+    "main": "com.foxivpn.company/com.xdvpn.app.MainActivity",
+    "uid": 10097,
+    "window": {
+      "package": "com.android.permissioncontroller",
+      "component": "com.android.permissioncontroller/com.android.permissioncontroller.permission.ui.GrantPermissionsActivity",
+      "stable": true,
+      "controls": [
+        {
+          "display_id": 0,
+          "window_id": 11828,
+          "window_layer": 0,
+          "window_type": "TYPE_APPLICATION",
+          "window_title": "Allow Foxi VPN to send you notifications?",
+          "window_bounds": [
+            37,
+            965,
+            1403,
+            2071
+          ],
+          "window_active": true,
+          "window_focused": true,
+          "resource_id": "",
+          "class_name": "android.widget.FrameLayout",
+          "text": "",
+          "content_desc": "",
+          "package": "com.android.permissioncontroller",
+          "bounds": [
+            37,
+            965,
+            1403,
+            2071
+          ],
+          "enabled": true,
+          "clickable": false
+        },
+        {
+          "display_id": 0,
+          "window_id": 11828,
+          "window_layer": 0,
+          "window_type": "TYPE_APPLICATION",
+          "window_title": "Allow Foxi VPN to send you notifications?",
+          "window_bounds": [
+            37,
+            965,
+            1403,
+            2071
+          ],
+          "window_active": true,
+          "window_focused": true,
+          "resource_id": "",
+          "class_name": "android.widget.FrameLayout",
+          "text": "",
+          "content_desc": "",
+          "package": "com.android.permissioncontroller",
+          "bounds": [
+            37,
+            965,
+            1403,
+            2071
+          ],
+          "enabled": true,
+          "clickable": false
+        },
+        {
+          "display_id": 0,
+          "window_id": 11828,
+          "window_layer": 0,
+          "window_type": "TYPE_APPLICATION",
+          "window_title": "Allow Foxi VPN to send you notifications?",
+          "window_bounds": [
+            37,
+            965,
+            1403,
+            2071
+          ],
+          "window_active": true,
+          "window_focused": true,
+          "resource_id": "android:id/content",
+          "class_name": "android.widget.FrameLayout",
+          "text": "",
+          "content_desc": "",
+          "package": "com.android.permissioncontroller",
+          "bounds": [
+            37,
+            965,
+            1403,
+            2071
+          ],
+          "enabled": true,
+          "clickable": false
+        },
+        {
+          "display_id": 0,
+          "window_id": 11828,
+          "window_layer": 0,
+          "window_type": "TYPE_APPLICATION",
+          "window_title": "Allow Foxi VPN to send you notifications?",
+          "window_bounds": [
+            37,
+            965,
+            1403,
+            2071
+          ],
+          "window_active": true,
+          "window_focused": true,
+          "resource_id": "",
+          "class_name": "android.widget.ScrollView",
+          "text": "",
+          "content_desc": "",
+          "package": "com.android.permissioncontroller",
+          "bounds": [
+            37,
+            965,
+            1403,
+            2071
+          ],
+          "enabled": true,
+          "clickable": false
+        },
+        {
+          "display_id": 0,
+          "window_id": 11828,
+          "window_layer": 0,
+          "window_type": "TYPE_APPLICATION",
+          "window_title": "Allow Foxi VPN to send you notifications?",
+          "window_bounds": [
+            37,
+            965,
+            1403,
+            2071
+          ],
+          "window_active": true,
+          "window_focused": true,
+          "resource_id": "com.android.permissioncontroller:id/grant_singleton",
+          "class_name": "android.widget.LinearLayout",
+          "text": "",
+          "content_desc": "",
+          "package": "com.android.permissioncontroller",
+          "bounds": [
+            37,
+            965,
+            1403,
+            2071
+          ],
+          "enabled": true,
+          "clickable": true
+        },
+        {
+          "display_id": 0,
+          "window_id": 11828,
+          "window_layer": 0,
+          "window_type": "TYPE_APPLICATION",
+          "window_title": "Allow Foxi VPN to send you notifications?",
+          "window_bounds": [
+            37,
+            965,
+            1403,
+            2071
+          ],
+          "window_active": true,
+          "window_focused": true,
+          "resource_id": "com.android.permissioncontroller:id/grant_dialog",
+          "class_name": "android.widget.LinearLayout",
+          "text": "",
+          "content_desc": "",
+          "package": "com.android.permissioncontroller",
+          "bounds": [
+            37,
+            965,
+            1403,
+            2071
+          ],
+          "enabled": true,
+          "clickable": true
+        },
+        {
+          "display_id": 0,
+          "window_id": 11828,
+          "window_layer": 0,
+          "window_type": "TYPE_APPLICATION",
+          "window_title": "Allow Foxi VPN to send you notifications?",
+          "window_bounds": [
+            37,
+            965,
+            1403,
+            2071
+          ],
+          "window_active": true,
+          "window_focused": true,
+          "resource_id": "com.android.permissioncontroller:id/content_container",
+          "class_name": "android.widget.LinearLayout",
+          "text": "",
+          "content_desc": "",
+          "package": "com.android.permissioncontroller",
+          "bounds": [
+            93,
+            1021,
+            1347,
+            1518
+          ],
+          "enabled": true,
+          "clickable": false
+        },
+        {
+          "display_id": 0,
+          "window_id": 11828,
+          "window_layer": 0,
+          "window_type": "TYPE_APPLICATION",
+          "window_title": "Allow Foxi VPN to send you notifications?",
+          "window_bounds": [
+            37,
+            965,
+            1403,
+            2071
+          ],
+          "window_active": true,
+          "window_focused": true,
+          "resource_id": "",
+          "class_name": "android.widget.LinearLayout",
+          "text": "",
+          "content_desc": "",
+          "package": "com.android.permissioncontroller",
+          "bounds": [
+            177,
+            1105,
+            1263,
+            1434
+          ],
+          "enabled": true,
+          "clickable": false
+        },
+        {
+          "display_id": 0,
+          "window_id": 11828,
+          "window_layer": 0,
+          "window_type": "TYPE_APPLICATION",
+          "window_title": "Allow Foxi VPN to send you notifications?",
+          "window_bounds": [
+            37,
+            965,
+            1403,
+            2071
+          ],
+          "window_active": true,
+          "window_focused": true,
+          "resource_id": "com.android.permissioncontroller:id/permission_icon",
+          "class_name": "android.widget.ImageView",
+          "text": "",
+          "content_desc": "",
+          "package": "com.android.permissioncontroller",
+          "bounds": [
+            664,
+            1105,
+            776,
+            1217
+          ],
+          "enabled": true,
+          "clickable": false
+        },
+        {
+          "display_id": 0,
+          "window_id": 11828,
+          "window_layer": 0,
+          "window_type": "TYPE_APPLICATION",
+          "window_title": "Allow Foxi VPN to send you notifications?",
+          "window_bounds": [
+            37,
+            965,
+            1403,
+            2071
+          ],
+          "window_active": true,
+          "window_focused": true,
+          "resource_id": "com.android.permissioncontroller:id/permission_message",
+          "class_name": "android.widget.TextView",
+          "text": "Allow Foxi VPN to send you notifications?",
+          "content_desc": "",
+          "package": "com.android.permissioncontroller",
+          "bounds": [
+            177,
+            1259,
+            1263,
+            1434
+          ],
+          "enabled": true,
+          "clickable": false
+        },
+        {
+          "display_id": 0,
+          "window_id": 11828,
+          "window_layer": 0,
+          "window_type": "TYPE_APPLICATION",
+          "window_title": "Allow Foxi VPN to send you notifications?",
+          "window_bounds": [
+            37,
+            965,
+            1403,
+            2071
+          ],
+          "window_active": true,
+          "window_focused": true,
+          "resource_id": "",
+          "class_name": "android.widget.LinearLayout",
+          "text": "",
+          "content_desc": "",
+          "package": "com.android.permissioncontroller",
+          "bounds": [
+            93,
+            1518,
+            1347,
+            2015
+          ],
+          "enabled": true,
+          "clickable": false
+        },
+        {
+          "display_id": 0,
+          "window_id": 11828,
+          "window_layer": 0,
+          "window_type": "TYPE_APPLICATION",
+          "window_title": "Allow Foxi VPN to send you notifications?",
+          "window_bounds": [
+            37,
+            965,
+            1403,
+            2071
+          ],
+          "window_active": true,
+          "window_focused": true,
+          "resource_id": "com.android.permissioncontroller:id/permission_allow_button",
+          "class_name": "android.widget.Button",
+          "text": "ALLOW",
+          "content_desc": "",
+          "package": "com.android.permissioncontroller",
+          "bounds": [
+            177,
+            1525,
+            1263,
+            1721
+          ],
+          "enabled": true,
+          "clickable": true
+        },
+        {
+          "display_id": 0,
+          "window_id": 11828,
+          "window_layer": 0,
+          "window_type": "TYPE_APPLICATION",
+          "window_title": "Allow Foxi VPN to send you notifications?",
+          "window_bounds": [
+            37,
+            965,
+            1403,
+            2071
+          ],
+          "window_active": true,
+          "window_focused": true,
+          "resource_id": "com.android.permissioncontroller:id/permission_deny_button",
+          "class_name": "android.widget.Button",
+          "text": "DON'T ALLOW",
+          "content_desc": "",
+          "package": "com.android.permissioncontroller",
+          "bounds": [
+            177,
+            1735,
+            1263,
+            1931
+          ],
+          "enabled": true,
+          "clickable": true
+        }
+      ],
+      "truncated": false,
+      "display_id": 0,
+      "focus_observation": {
+        "schema": "xenoid.wm-focus-observation/v1",
+        "exact_match": true,
+        "basis": "independent_wm_focus_pair",
+        "display_id": 0,
+        "token": "526e2d2",
+        "user": 0,
+        "package": "com.android.permissioncontroller",
+        "component": "com.android.permissioncontroller/com.android.permissioncontroller.permission.ui.GrantPermissionsActivity",
+        "geometry_match": true,
+        "geometry": [
+          1440,
+          3120,
+          0
+        ],
+        "elapsed_seconds": 4.113760889973491,
+        "hierarchy_read_seconds": 4.1128429940436035,
+        "hierarchy_inspection_seconds": 4.1137537700124085,
+        "hierarchy_state": "available",
+        "application_windows": 1,
+        "active_application_windows": 1,
+        "node_age_basis": "within_stock_collection_interval"
+      },
+      "windows": [
+        {
+          "display_id": 0,
+          "window_id": 11834,
+          "window_layer": 2,
+          "window_type": "TYPE_SYSTEM",
+          "window_title": "Navigation bar",
+          "window_bounds": [
+            0,
+            2952,
+            1440,
+            3120
+          ],
+          "window_active": false,
+          "window_focused": false,
+          "root_node_present_in_XML": true,
+          "root_package": "com.android.systemui",
+          "raw_node_count": 14
+        },
+        {
+          "display_id": 0,
+          "window_id": 11826,
+          "window_layer": 1,
+          "window_type": "TYPE_SYSTEM",
+          "window_title": "",
+          "window_bounds": [
+            0,
+            0,
+            1440,
+            84
+          ],
+          "window_active": false,
+          "window_focused": false,
+          "root_node_present_in_XML": true,
+          "root_package": "com.android.systemui",
+          "raw_node_count": 25
+        },
+        {
+          "display_id": 0,
+          "window_id": 11828,
+          "window_layer": 0,
+          "window_type": "TYPE_APPLICATION",
+          "window_title": "Allow Foxi VPN to send you notifications?",
+          "window_bounds": [
+            37,
+            965,
+            1403,
+            2071
+          ],
+          "window_active": true,
+          "window_focused": true,
+          "root_node_present_in_XML": true,
+          "root_package": "com.android.permissioncontroller",
+          "raw_node_count": 13
+        }
+      ]
+    },
+    "activities": "ACTIVITY MANAGER ACTIVITIES (dumpsys activity activities)\nDisplay #0 (activities from top to bottom):\n  * Task{a809915 #979 type=standard I=com.foxivpn.company/com.xdvpn.app.MainActivity U=0 visible=true visibleRequested=true mode=fullscreen translucent=false sz=2}\n    topResumedActivity=ActivityRecord{129519772 u0 com.android.permissioncontroller/.permission.ui.GrantPermissionsActivity t979}\n    * Hist  #1: ActivityRecord{129519772 u0 com.android.permissioncontroller/.permission.ui.GrantPermissionsActivity t979}\n      launchedFromUid=10097 launchedFromPackage=com.foxivpn.company launchedFromFeature=null userId=0\n      Intent { act=android.content.pm.action.REQUEST_PERMISSIONS flg=0x800000 pkg=com.android.permissioncontroller cmp=com.android.permissioncontroller/.permission.ui.GrantPermissionsActivity (has extras) }\n      resultTo=ActivityRecord{65491660 u0 com.foxivpn.company/com.xdvpn.app.MainActivity t979} resultWho=@android:requestPermissions: resultCode=240\n      state=RESUMED delayedResume=false finishing=false\n      windows=[Window{526e2d2 u0 com.android.permissioncontroller/com.android.permissioncontroller.permission.ui.GrantPermissionsActivity}]\n    * Hist  #0: ActivityRecord{65491660 u0 com.foxivpn.company/com.xdvpn.app.MainActivity t979}\n      launchedFromUid=2000 launchedFromPackage=com.android.shell launchedFromFeature=null userId=0\n      Intent { flg=0x10000000 cmp=com.foxivpn.company/com.xdvpn.app.MainActivity }\n      windows=[Window{aa57dfd u0 com.foxivpn.company/com.xdvpn.app.MainActivity}]\n"
+  },
+  {
+    "source": "Read-only notification capture, 2026-12-26 UTC",
+    "package": "com.foxivpn.company",
+    "main": "com.foxivpn.company/com.xdvpn.app.MainActivity",
+    "uid": 10099,
+    "window": {
+      "package": "com.android.permissioncontroller",
+      "component": "com.android.permissioncontroller/com.android.permissioncontroller.permission.ui.GrantPermissionsActivity",
+      "stable": true,
+      "controls": [
+        {
+          "display_id": 0,
+          "window_id": 15039,
+          "window_layer": 0,
+          "window_type": "TYPE_APPLICATION",
+          "window_title": "Allow Foxi VPN to send you notifications?",
+          "window_bounds": [
+            37,
+            965,
+            1403,
+            2071
+          ],
+          "window_active": true,
+          "window_focused": true,
+          "resource_id": "",
+          "class_name": "android.widget.FrameLayout",
+          "text": "",
+          "content_desc": "",
+          "package": "com.android.permissioncontroller",
+          "bounds": [
+            37,
+            965,
+            1403,
+            2071
+          ],
+          "enabled": true,
+          "clickable": false
+        },
+        {
+          "display_id": 0,
+          "window_id": 15039,
+          "window_layer": 0,
+          "window_type": "TYPE_APPLICATION",
+          "window_title": "Allow Foxi VPN to send you notifications?",
+          "window_bounds": [
+            37,
+            965,
+            1403,
+            2071
+          ],
+          "window_active": true,
+          "window_focused": true,
+          "resource_id": "",
+          "class_name": "android.widget.FrameLayout",
+          "text": "",
+          "content_desc": "",
+          "package": "com.android.permissioncontroller",
+          "bounds": [
+            37,
+            965,
+            1403,
+            2071
+          ],
+          "enabled": true,
+          "clickable": false
+        },
+        {
+          "display_id": 0,
+          "window_id": 15039,
+          "window_layer": 0,
+          "window_type": "TYPE_APPLICATION",
+          "window_title": "Allow Foxi VPN to send you notifications?",
+          "window_bounds": [
+            37,
+            965,
+            1403,
+            2071
+          ],
+          "window_active": true,
+          "window_focused": true,
+          "resource_id": "android:id/content",
+          "class_name": "android.widget.FrameLayout",
+          "text": "",
+          "content_desc": "",
+          "package": "com.android.permissioncontroller",
+          "bounds": [
+            37,
+            965,
+            1403,
+            2071
+          ],
+          "enabled": true,
+          "clickable": false
+        },
+        {
+          "display_id": 0,
+          "window_id": 15039,
+          "window_layer": 0,
+          "window_type": "TYPE_APPLICATION",
+          "window_title": "Allow Foxi VPN to send you notifications?",
+          "window_bounds": [
+            37,
+            965,
+            1403,
+            2071
+          ],
+          "window_active": true,
+          "window_focused": true,
+          "resource_id": "",
+          "class_name": "android.widget.ScrollView",
+          "text": "",
+          "content_desc": "",
+          "package": "com.android.permissioncontroller",
+          "bounds": [
+            37,
+            965,
+            1403,
+            2071
+          ],
+          "enabled": true,
+          "clickable": false
+        },
+        {
+          "display_id": 0,
+          "window_id": 15039,
+          "window_layer": 0,
+          "window_type": "TYPE_APPLICATION",
+          "window_title": "Allow Foxi VPN to send you notifications?",
+          "window_bounds": [
+            37,
+            965,
+            1403,
+            2071
+          ],
+          "window_active": true,
+          "window_focused": true,
+          "resource_id": "com.android.permissioncontroller:id/grant_singleton",
+          "class_name": "android.widget.LinearLayout",
+          "text": "",
+          "content_desc": "",
+          "package": "com.android.permissioncontroller",
+          "bounds": [
+            37,
+            965,
+            1403,
+            2071
+          ],
+          "enabled": true,
+          "clickable": true
+        },
+        {
+          "display_id": 0,
+          "window_id": 15039,
+          "window_layer": 0,
+          "window_type": "TYPE_APPLICATION",
+          "window_title": "Allow Foxi VPN to send you notifications?",
+          "window_bounds": [
+            37,
+            965,
+            1403,
+            2071
+          ],
+          "window_active": true,
+          "window_focused": true,
+          "resource_id": "com.android.permissioncontroller:id/grant_dialog",
+          "class_name": "android.widget.LinearLayout",
+          "text": "",
+          "content_desc": "",
+          "package": "com.android.permissioncontroller",
+          "bounds": [
+            37,
+            965,
+            1403,
+            2071
+          ],
+          "enabled": true,
+          "clickable": true
+        },
+        {
+          "display_id": 0,
+          "window_id": 15039,
+          "window_layer": 0,
+          "window_type": "TYPE_APPLICATION",
+          "window_title": "Allow Foxi VPN to send you notifications?",
+          "window_bounds": [
+            37,
+            965,
+            1403,
+            2071
+          ],
+          "window_active": true,
+          "window_focused": true,
+          "resource_id": "com.android.permissioncontroller:id/content_container",
+          "class_name": "android.widget.LinearLayout",
+          "text": "",
+          "content_desc": "",
+          "package": "com.android.permissioncontroller",
+          "bounds": [
+            93,
+            1021,
+            1347,
+            1518
+          ],
+          "enabled": true,
+          "clickable": false
+        },
+        {
+          "display_id": 0,
+          "window_id": 15039,
+          "window_layer": 0,
+          "window_type": "TYPE_APPLICATION",
+          "window_title": "Allow Foxi VPN to send you notifications?",
+          "window_bounds": [
+            37,
+            965,
+            1403,
+            2071
+          ],
+          "window_active": true,
+          "window_focused": true,
+          "resource_id": "",
+          "class_name": "android.widget.LinearLayout",
+          "text": "",
+          "content_desc": "",
+          "package": "com.android.permissioncontroller",
+          "bounds": [
+            177,
+            1105,
+            1263,
+            1434
+          ],
+          "enabled": true,
+          "clickable": false
+        },
+        {
+          "display_id": 0,
+          "window_id": 15039,
+          "window_layer": 0,
+          "window_type": "TYPE_APPLICATION",
+          "window_title": "Allow Foxi VPN to send you notifications?",
+          "window_bounds": [
+            37,
+            965,
+            1403,
+            2071
+          ],
+          "window_active": true,
+          "window_focused": true,
+          "resource_id": "com.android.permissioncontroller:id/permission_icon",
+          "class_name": "android.widget.ImageView",
+          "text": "",
+          "content_desc": "",
+          "package": "com.android.permissioncontroller",
+          "bounds": [
+            664,
+            1105,
+            776,
+            1217
+          ],
+          "enabled": true,
+          "clickable": false
+        },
+        {
+          "display_id": 0,
+          "window_id": 15039,
+          "window_layer": 0,
+          "window_type": "TYPE_APPLICATION",
+          "window_title": "Allow Foxi VPN to send you notifications?",
+          "window_bounds": [
+            37,
+            965,
+            1403,
+            2071
+          ],
+          "window_active": true,
+          "window_focused": true,
+          "resource_id": "com.android.permissioncontroller:id/permission_message",
+          "class_name": "android.widget.TextView",
+          "text": "Allow Foxi VPN to send you notifications?",
+          "content_desc": "",
+          "package": "com.android.permissioncontroller",
+          "bounds": [
+            177,
+            1259,
+            1263,
+            1434
+          ],
+          "enabled": true,
+          "clickable": false
+        },
+        {
+          "display_id": 0,
+          "window_id": 15039,
+          "window_layer": 0,
+          "window_type": "TYPE_APPLICATION",
+          "window_title": "Allow Foxi VPN to send you notifications?",
+          "window_bounds": [
+            37,
+            965,
+            1403,
+            2071
+          ],
+          "window_active": true,
+          "window_focused": true,
+          "resource_id": "",
+          "class_name": "android.widget.LinearLayout",
+          "text": "",
+          "content_desc": "",
+          "package": "com.android.permissioncontroller",
+          "bounds": [
+            93,
+            1518,
+            1347,
+            2015
+          ],
+          "enabled": true,
+          "clickable": false
+        },
+        {
+          "display_id": 0,
+          "window_id": 15039,
+          "window_layer": 0,
+          "window_type": "TYPE_APPLICATION",
+          "window_title": "Allow Foxi VPN to send you notifications?",
+          "window_bounds": [
+            37,
+            965,
+            1403,
+            2071
+          ],
+          "window_active": true,
+          "window_focused": true,
+          "resource_id": "com.android.permissioncontroller:id/permission_allow_button",
+          "class_name": "android.widget.Button",
+          "text": "ALLOW",
+          "content_desc": "",
+          "package": "com.android.permissioncontroller",
+          "bounds": [
+            177,
+            1525,
+            1263,
+            1721
+          ],
+          "enabled": true,
+          "clickable": true
+        },
+        {
+          "display_id": 0,
+          "window_id": 15039,
+          "window_layer": 0,
+          "window_type": "TYPE_APPLICATION",
+          "window_title": "Allow Foxi VPN to send you notifications?",
+          "window_bounds": [
+            37,
+            965,
+            1403,
+            2071
+          ],
+          "window_active": true,
+          "window_focused": true,
+          "resource_id": "com.android.permissioncontroller:id/permission_deny_button",
+          "class_name": "android.widget.Button",
+          "text": "DON'T ALLOW",
+          "content_desc": "",
+          "package": "com.android.permissioncontroller",
+          "bounds": [
+            177,
+            1735,
+            1263,
+            1931
+          ],
+          "enabled": true,
+          "clickable": true
+        }
+      ],
+      "truncated": false,
+      "display_id": 0,
+      "focus_observation": {
+        "schema": "xenoid.wm-focus-observation/v1",
+        "exact_match": true,
+        "basis": "independent_wm_focus_pair",
+        "display_id": 0,
+        "token": "314d271",
+        "user": 0,
+        "package": "com.android.permissioncontroller",
+        "component": "com.android.permissioncontroller/com.android.permissioncontroller.permission.ui.GrantPermissionsActivity",
+        "geometry_match": true,
+        "geometry": [
+          1440,
+          3120,
+          0
+        ],
+        "elapsed_seconds": 3.330913376994431,
+        "hierarchy_read_seconds": 3.3300114849116653,
+        "hierarchy_inspection_seconds": 3.3309066569199786,
+        "hierarchy_state": "available",
+        "application_windows": 1,
+        "active_application_windows": 1,
+        "node_age_basis": "within_stock_collection_interval"
+      },
+      "windows": [
+        {
+          "display_id": 0,
+          "window_id": 15043,
+          "window_layer": 2,
+          "window_type": "TYPE_SYSTEM",
+          "window_title": "Navigation bar",
+          "window_bounds": [
+            0,
+            2952,
+            1440,
+            3120
+          ],
+          "window_active": false,
+          "window_focused": false,
+          "root_node_present_in_XML": true,
+          "root_package": "com.android.systemui",
+          "raw_node_count": 14
+        },
+        {
+          "display_id": 0,
+          "window_id": 15048,
+          "window_layer": 1,
+          "window_type": "TYPE_SYSTEM",
+          "window_title": "",
+          "window_bounds": [
+            0,
+            0,
+            1440,
+            84
+          ],
+          "window_active": false,
+          "window_focused": false,
+          "root_node_present_in_XML": true,
+          "root_package": "com.android.systemui",
+          "raw_node_count": 25
+        },
+        {
+          "display_id": 0,
+          "window_id": 15039,
+          "window_layer": 0,
+          "window_type": "TYPE_APPLICATION",
+          "window_title": "Allow Foxi VPN to send you notifications?",
+          "window_bounds": [
+            37,
+            965,
+            1403,
+            2071
+          ],
+          "window_active": true,
+          "window_focused": true,
+          "root_node_present_in_XML": true,
+          "root_package": "com.android.permissioncontroller",
+          "raw_node_count": 13
+        }
+      ]
+    },
+    "activities": "ACTIVITY MANAGER ACTIVITIES (dumpsys activity activities)\nDisplay #0 (activities from top to bottom):\n  * Task{6278db4 #2387 type=standard I=com.foxivpn.company/com.xdvpn.app.MainActivity U=0 visible=true visibleRequested=true mode=fullscreen translucent=false sz=2}\n    topResumedActivity=ActivityRecord{193737277 u0 com.android.permissioncontroller/.permission.ui.GrantPermissionsActivity t2387}\n    * Hist  #1: ActivityRecord{193737277 u0 com.android.permissioncontroller/.permission.ui.GrantPermissionsActivity t2387}\n      launchedFromUid=10099 launchedFromPackage=com.foxivpn.company launchedFromFeature=null userId=0\n      Intent { act=android.content.pm.action.REQUEST_PERMISSIONS flg=0x800000 pkg=com.android.permissioncontroller cmp=com.android.permissioncontroller/.permission.ui.GrantPermissionsActivity (has extras) }\n      resultTo=ActivityRecord{138070663 u0 com.foxivpn.company/com.xdvpn.app.MainActivity t2387} resultWho=@android:requestPermissions: resultCode=240\n      state=RESUMED delayedResume=false finishing=false\n      windows=[Window{314d271 u0 com.android.permissioncontroller/com.android.permissioncontroller.permission.ui.GrantPermissionsActivity}]\n    * Hist  #0: ActivityRecord{138070663 u0 com.foxivpn.company/com.xdvpn.app.MainActivity t2387}\n      launchedFromUid=2000 launchedFromPackage=com.android.shell launchedFromFeature=null userId=0\n      Intent { flg=0x10000000 cmp=com.foxivpn.company/com.xdvpn.app.MainActivity }\n      windows=[Window{17e3c3c u0 com.foxivpn.company/com.xdvpn.app.MainActivity}]\n"
+  }
+]

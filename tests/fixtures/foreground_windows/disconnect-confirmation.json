@@ -1,0 +1,564 @@
+{
+  "package": "com.foxivpn.company",
+  "component": "com.foxivpn.company/com.xdvpn.app.MainActivity",
+  "stable": true,
+  "controls": [
+    {
+      "display_id": 0,
+      "window_id": 25931,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Assigned VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.widget.FrameLayout",
+      "text": "",
+      "content_desc": "",
+      "package": "com.foxivpn.company",
+      "bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 25931,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Assigned VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.widget.LinearLayout",
+      "text": "",
+      "content_desc": "",
+      "package": "com.foxivpn.company",
+      "bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 25931,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Assigned VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "android:id/content",
+      "class_name": "android.widget.FrameLayout",
+      "text": "",
+      "content_desc": "",
+      "package": "com.foxivpn.company",
+      "bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 25931,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Assigned VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.widget.FrameLayout",
+      "text": "",
+      "content_desc": "",
+      "package": "com.foxivpn.company",
+      "bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 25931,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Assigned VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.view.View",
+      "text": "",
+      "content_desc": "",
+      "package": "com.foxivpn.company",
+      "bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 25931,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Assigned VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.view.View",
+      "text": "",
+      "content_desc": "",
+      "package": "com.foxivpn.company",
+      "bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 25931,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Assigned VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.view.View",
+      "text": "",
+      "content_desc": "",
+      "package": "com.foxivpn.company",
+      "bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 25931,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Assigned VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.view.View",
+      "text": "",
+      "content_desc": "",
+      "package": "com.foxivpn.company",
+      "bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 25931,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Assigned VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.view.View",
+      "text": "",
+      "content_desc": "",
+      "package": "com.foxivpn.company",
+      "bounds": [
+        0,
+        84,
+        1440,
+        3120
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 25931,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Assigned VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.widget.Button",
+      "text": "",
+      "content_desc": "Dismiss",
+      "package": "com.foxivpn.company",
+      "bounds": [
+        636,
+        2056,
+        804,
+        2224
+      ],
+      "enabled": true,
+      "clickable": true
+    },
+    {
+      "display_id": 0,
+      "window_id": 25931,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Assigned VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.view.View",
+      "text": "",
+      "content_desc": "Disconnect",
+      "package": "com.foxivpn.company",
+      "bounds": [
+        203,
+        2238,
+        1370,
+        2350
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 25931,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Assigned VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.view.View",
+      "text": "",
+      "content_desc": "Assigned server",
+      "package": "com.foxivpn.company",
+      "bounds": [
+        70,
+        2392,
+        725,
+        2476
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 25931,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Assigned VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.view.View",
+      "text": "",
+      "content_desc": "00:42:00",
+      "package": "com.foxivpn.company",
+      "bounds": [
+        70,
+        2490,
+        266,
+        2560
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 25931,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Assigned VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.widget.Button",
+      "text": "",
+      "content_desc": "Disconnect",
+      "package": "com.foxivpn.company",
+      "bounds": [
+        70,
+        2637,
+        703,
+        2805
+      ],
+      "enabled": true,
+      "clickable": true
+    },
+    {
+      "display_id": 0,
+      "window_id": 25931,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Assigned VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.widget.Button",
+      "text": "",
+      "content_desc": "Cancel",
+      "package": "com.foxivpn.company",
+      "bounds": [
+        738,
+        2637,
+        1370,
+        2805
+      ],
+      "enabled": true,
+      "clickable": true
+    },
+    {
+      "display_id": 0,
+      "window_id": 25931,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Assigned VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.view.View",
+      "text": "",
+      "content_desc": "",
+      "package": "com.foxivpn.company",
+      "bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "enabled": true,
+      "clickable": false
+    },
+    {
+      "display_id": 0,
+      "window_id": 25931,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Assigned VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "resource_id": "",
+      "class_name": "android.view.View",
+      "text": "",
+      "content_desc": "Scrim",
+      "package": "com.foxivpn.company",
+      "bounds": [
+        0,
+        0,
+        1440,
+        2056
+      ],
+      "enabled": true,
+      "clickable": true
+    }
+  ],
+  "truncated": false,
+  "display_id": 0,
+  "focus_observation": {
+    "schema": "xenoid.wm-focus-observation/v1",
+    "exact_match": true,
+    "basis": "independent_wm_focus_pair",
+    "display_id": 0,
+    "token": "abc123",
+    "user": 0,
+    "package": "com.foxivpn.company",
+    "component": "com.foxivpn.company/com.xdvpn.app.MainActivity",
+    "geometry_match": true,
+    "geometry": [
+      1440,
+      3120,
+      0
+    ],
+    "elapsed_seconds": 7.364035899052396,
+    "hierarchy_read_seconds": 7.36304177402053,
+    "hierarchy_inspection_seconds": 7.364029058953747,
+    "hierarchy_state": "available",
+    "application_windows": 1,
+    "active_application_windows": 1,
+    "node_age_basis": "within_stock_collection_interval"
+  },
+  "windows": [
+    {
+      "display_id": 0,
+      "window_id": 25937,
+      "window_layer": 2,
+      "window_type": "TYPE_SYSTEM",
+      "window_title": "Navigation bar",
+      "window_bounds": [
+        0,
+        2952,
+        1440,
+        3120
+      ],
+      "window_active": false,
+      "window_focused": false,
+      "root_node_present_in_XML": true,
+      "root_package": "com.android.systemui",
+      "raw_node_count": 14
+    },
+    {
+      "display_id": 0,
+      "window_id": 25932,
+      "window_layer": 1,
+      "window_type": "TYPE_SYSTEM",
+      "window_title": "",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        84
+      ],
+      "window_active": false,
+      "window_focused": false,
+      "root_node_present_in_XML": true,
+      "root_package": "com.android.systemui",
+      "raw_node_count": 26
+    },
+    {
+      "display_id": 0,
+      "window_id": 25931,
+      "window_layer": 0,
+      "window_type": "TYPE_APPLICATION",
+      "window_title": "Assigned VPN",
+      "window_bounds": [
+        0,
+        0,
+        1440,
+        3120
+      ],
+      "window_active": true,
+      "window_focused": true,
+      "root_node_present_in_XML": true,
+      "root_package": "com.foxivpn.company",
+      "raw_node_count": 17
+    }
+  ]
+}

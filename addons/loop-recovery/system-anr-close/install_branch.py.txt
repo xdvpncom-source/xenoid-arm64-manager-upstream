@@ -1,0 +1,195 @@
+# Fixed optional stale System Close package branch. Called only under the original installer lock.
+def _stale_close_install(base, files, overlays, *, owner=0):
+    import secrets
+    pins = @PINS@
+    prior = @PRIOR@
+    package = @PACKAGE@
+    names = ('script_host.py', 'system_contract.py', 'system_anr_close.py', 'worker_input.py')
+    old_f5 = @OLD_F5@
+    previous_package = @PREVIOUS_PACKAGE@
+    previous_worker = @PREVIOUS_WORKER@
+    previous_archive = '.stale-system-close-backup-' + previous_package
+    previous_receipt = '.stale-system-close-publication-' + previous_package + '.json'
+    archive_name = '.stale-system-close-backup-' + package
+    receipt_name = '.stale-system-close-publication-' + package + '.json'
+    def require(ok, reason):
+        if not ok: raise RuntimeError('stale_close_distribution_' + reason)
+    def metadata(s):
+        return {'present':True,'kind':'file','mode':oct(stat.S_IMODE(s.st_mode)),
+            'uid':s.st_uid,'gid':s.st_gid,'links':s.st_nlink,'bytes':s.st_size,
+            'device':s.st_dev,'inode':s.st_ino,'mtime_ns':s.st_mtime_ns,'ctime_ns':s.st_ctime_ns}
+    def identity(s):
+        return (s.st_dev,s.st_ino,s.st_mode,s.st_uid,s.st_gid,s.st_nlink,s.st_size,s.st_mtime_ns,s.st_ctime_ns)
+    def directory_meta(fd):
+        value=os.fstat(fd)
+        require(stat.S_ISDIR(value.st_mode) and value.st_uid==owner and stat.S_IMODE(value.st_mode)==0o700,'archive_untrusted')
+        return {'device':value.st_dev,'inode':value.st_ino,'mode':oct(stat.S_IMODE(value.st_mode)),
+            'uid':value.st_uid,'gid':value.st_gid,'mtime_ns':value.st_mtime_ns,'ctime_ns':value.st_ctime_ns}
+    def encode(value): return (json.dumps(value,sort_keys=True,separators=(',',':'))+'\n').encode()
+    def read_at(fd,name):
+        first=os.stat(name,dir_fd=fd,follow_symlinks=False)
+        require(stat.S_ISREG(first.st_mode) and first.st_uid==owner and first.st_nlink==1
+            and not first.st_mode&0o022 and first.st_size<=4*1024*1024,'untrusted_file')
+        handle=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=fd)
+        with os.fdopen(handle,'rb')as f:
+            opened=os.fstat(f.fileno());raw=f.read(4*1024*1024+1);last=os.fstat(f.fileno())
+        require(identity(first)==identity(opened)==identity(last)==identity(os.stat(name,dir_fd=fd,follow_symlinks=False))
+            and len(raw)==first.st_size,'file_changed')
+        return raw,dict(metadata(first),sha256=hashlib.sha256(raw).hexdigest())
+    def create(fd,name,raw,mode=0o600):
+        handle=os.open(name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,mode,dir_fd=fd)
+        with os.fdopen(handle,'wb')as f:
+            os.fchmod(f.fileno(),mode);f.write(raw);f.flush();os.fsync(f.fileno());created=os.fstat(f.fileno())
+        observed,meta=read_at(fd,name)
+        require(observed==raw and meta==dict(metadata(created),sha256=hashlib.sha256(raw).hexdigest()),'created_file_changed')
+        os.fsync(fd);return meta
+    rootfd=os.open(base,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    root=os.fstat(rootfd)
+    require(root.st_uid==owner and not root.st_mode&0o022,'untrusted_root')
+    def guard():
+        now=os.stat(base,follow_symlinks=False)
+        require(stat.S_ISDIR(now.st_mode) and (now.st_dev,now.st_ino,now.st_mode,now.st_uid,now.st_gid)==
+            (root.st_dev,root.st_ino,root.st_mode,root.st_uid,root.st_gid),'root_changed')
+    def archive_guard(fd):
+        guard();current=os.stat(archive_name,dir_fd=rootfd,follow_symlinks=False);opened=os.fstat(fd)
+        require(stat.S_ISDIR(current.st_mode) and
+            (current.st_dev,current.st_ino,current.st_mode,current.st_uid,current.st_gid)==
+            (opened.st_dev,opened.st_ino,opened.st_mode,opened.st_uid,opened.st_gid),'archive_path_changed')
+        return directory_meta(fd)
+    def inventory():
+        guard();out={};total=0
+        entries=os.listdir(rootfd);require(len(entries)<=256,'inventory_limit')
+        for name in sorted(entries):
+            if name in ('.installer-lock',archive_name,receipt_name):continue
+            require(re.fullmatch(r'[A-Za-z0-9._-]{1,160}',name) is not None,'inventory_name')
+            info=os.stat(name,dir_fd=rootfd,follow_symlinks=False)
+            if stat.S_ISDIR(info.st_mode):
+                require(info.st_uid==owner and not info.st_mode&0o022,'untrusted_directory')
+                out[name]={'present':True,'kind':'directory','mode':oct(stat.S_IMODE(info.st_mode)),
+                    'uid':info.st_uid,'gid':info.st_gid,'device':info.st_dev,'inode':info.st_ino,
+                    'mtime_ns':info.st_mtime_ns,'ctime_ns':info.st_ctime_ns}
+                continue
+            raw,meta=read_at(rootfd,name);total+=len(raw);require(total<=32*1024*1024,'inventory_bytes')
+            out[name]=meta
+        for name in names:out.setdefault(name,{'present':False})
+        guard();return out
+    def predecessor(before):
+        require(before.get('worker_input.py',{}).get('sha256')==old_f5,'boot_helper_before_changed')
+        if before.get('script_host.py',{}).get('sha256')==prior:
+            require(all(before.get(n)=={'present':False}for n in ('system_contract.py','system_anr_close.py'))
+                and not os.path.lexists(base/previous_receipt)and not os.path.lexists(base/previous_archive),'legacy_before_changed')
+            return {'kind':'legacy_worker_input','worker_sha256':prior,'worker_input_sha256':old_f5}
+        require(before.get('script_host.py',{}).get('sha256')==previous_worker
+            and all(before.get(n,{}).get('sha256')==pins[n]for n in ('system_contract.py','system_anr_close.py')),'before_variant_unknown')
+        value,meta=read_at(rootfd,previous_receipt);old=json.loads(value)
+        require(meta==before.get(previous_receipt)and value==encode(old)
+            and set(old)=={'schema','package_sha256','worker_before_sha256','worker_after_sha256','files_before','files_after','changed_names','archive'}
+            and old['schema']=='dev.xenoid.stale-system-close-host-publication/v1'
+            and old['package_sha256']==previous_package and old['worker_before_sha256']==prior
+            and old['worker_after_sha256']==previous_worker
+            and old['changed_names']==['script_host.py','system_contract.py','system_anr_close.py'],'previous_receipt_changed')
+        old_before=old['files_before'];old_after=old['files_after']
+        require({n:v for n,v in before.items()if n not in(previous_receipt,previous_archive)}==old_after
+            and old_before.get('script_host.py',{}).get('sha256')==prior
+            and all(old_before.get(n)=={'present':False}for n in ('system_contract.py','system_anr_close.py'))
+            and all(old_after.get(n)==v for n,v in old_before.items()if n not in ('script_host.py','system_contract.py','system_anr_close.py')),'previous_inventory_changed')
+        fd=os.open(previous_archive,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=rootfd)
+        try:
+            ar=old['archive'];first=directory_meta(fd);current_dir=os.stat(previous_archive,dir_fd=rootfd,follow_symlinks=False)
+            require((current_dir.st_dev,current_dir.st_ino)==(os.fstat(fd).st_dev,os.fstat(fd).st_ino)
+                and first==ar['metadata']and ar['path']==str(base/previous_archive),'previous_archive_changed')
+            manifest,mmeta=read_at(fd,'manifest.json');saved,smeta=read_at(fd,'script_host.py')
+            require(mmeta==ar['manifest_metadata']and hashlib.sha256(manifest).hexdigest()==ar['manifest_sha256']
+                and json.loads(manifest)=={'schema':'dev.xenoid.stale-system-close-host-before/v1','package_sha256':previous_package,'files_before':old_before}
+                and set(ar['files'])=={'script_host.py'}and smeta==ar['files']['script_host.py']
+                and hashlib.sha256(saved).hexdigest()==prior and directory_meta(fd)==first,'previous_archive_changed')
+            current_dir=os.stat(previous_archive,dir_fd=rootfd,follow_symlinks=False)
+            require((current_dir.st_dev,current_dir.st_ino)==(os.fstat(fd).st_dev,os.fstat(fd).st_ino),'previous_archive_changed')
+        finally:os.close(fd)
+        return {'kind':'reviewed_generic_3075','package_sha256':previous_package,'worker_sha256':previous_worker,
+            'worker_input_sha256':old_f5,'publication':{'path':str(base/previous_receipt),'sha256':hashlib.sha256(value).hexdigest(),'metadata':meta},'archive':ar}
+    try:
+        guard()
+        require(all(isinstance(files.get(n),str) and hashlib.sha256(files[n].encode()).hexdigest()==v for n,v in pins.items()),'payload_changed')
+        require(not set(names)&set(overlays),'target_overlay_forbidden')
+        for name,content in files.items():
+            if name in names:continue
+            wanted,mode=overlays[name] if name in overlays else (content.encode(),0o644 if name.endswith('.json')else 0o755)
+            raw,meta=read_at(rootfd,name)
+            require(raw==wanted and meta['mode']==oct(mode),'unrelated_file_changed')
+        current=inventory()
+        if os.path.lexists(base/receipt_name):
+            receipt_raw,_=read_at(rootfd,receipt_name);receipt=json.loads(receipt_raw)
+            require(set(receipt)=={'schema','package_sha256','worker_before_sha256','worker_after_sha256','files_before','files_after','changed_names','archive','predecessor'}
+                and receipt.get('schema')=='dev.xenoid.stale-system-close-host-publication/v2'
+                and receipt.get('package_sha256')==package and receipt.get('changed_names')==list(names)
+                and receipt.get('worker_before_sha256')==receipt.get('files_before',{}).get('script_host.py',{}).get('sha256')and receipt.get('worker_after_sha256')==pins['script_host.py']
+                and current==receipt.get('files_after'),'receipt_changed')
+            require(all(current[n].get('sha256')==pins[n] and current[n].get('mode')=='0o755'for n in names),'installed_target_changed')
+            before=receipt['files_before']
+            require(predecessor(before)==receipt.get('predecessor')
+                and all(current[n]==v for n,v in before.items()if n not in names),'receipt_before_changed')
+            archivefd=os.open(archive_name,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=rootfd)
+            try:
+                ar=receipt['archive'];manifest_raw,manifest_meta=read_at(archivefd,'manifest.json')
+                require(archive_guard(archivefd)==ar['metadata'],'archive_changed')
+                require(manifest_meta==ar['manifest_metadata'] and hashlib.sha256(manifest_raw).hexdigest()==ar['manifest_sha256'],'archive_changed')
+                require(json.loads(manifest_raw)=={'schema':'dev.xenoid.stale-system-close-host-before/v2','package_sha256':package,'files_before':before}
+                    and ar['path']==str(base/archive_name)and set(ar['files'])=={n for n in names if before[n].get('present')is True}
+                    and all(ar['files'][n].get('sha256')==before[n]['sha256']for n in ar['files']),'archive_changed')
+                for name,wanted in ar['files'].items():require(read_at(archivefd,name)[1]==wanted,'archive_changed')
+                require(archive_guard(archivefd)==ar['metadata'],'archive_changed')
+            finally:os.close(archivefd)
+            guard();return receipt
+        previous_proof=predecessor(current)
+        require(current['script_host.py'].get('mode')=='0o755'and current['worker_input.py'].get('mode')=='0o755','installed_worker_changed')
+        require(not os.path.lexists(base/archive_name),'partial_archive_requires_review')
+        os.mkdir(archive_name,0o700,dir_fd=rootfd);os.fsync(rootfd)
+        archivefd=os.open(archive_name,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=rootfd)
+        try:
+            archive_guard(archivefd)
+            manifest=encode({'schema':'dev.xenoid.stale-system-close-host-before/v2','package_sha256':package,'files_before':current})
+            manifest_meta=create(archivefd,'manifest.json',manifest)
+            saved={}
+            for name in names:
+                if current[name].get('present')is not True:continue
+                value,meta=read_at(rootfd,name);require(meta==current[name],'preimage_changed')
+                saved[name]=(value,create(archivefd,name,value))
+            require(inventory()==current,'before_changed')
+            archived_meta=archive_guard(archivefd)
+            def recheck_archive():
+                require(archive_guard(archivefd)==archived_meta and
+                    read_at(archivefd,'manifest.json')==(manifest,manifest_meta)and
+                    all(read_at(archivefd,n)==value for n,value in saved.items())and
+                    predecessor(current)==previous_proof,'archive_changed')
+            written={};expected_progress=dict(current)
+            for name in ('system_contract.py','system_anr_close.py','worker_input.py','script_host.py'):
+                guard();require(inventory()==expected_progress,'before_publish_changed')
+                raw=files[name].encode()
+                if current[name].get('sha256')==pins[name]and current[name].get('mode')=='0o755':
+                    written[name]=current[name];continue
+                temporary='.stale-system-close-tmp-'+secrets.token_hex(12)
+                try:
+                    created=create(rootfd,temporary,raw,0o755)
+                    guard();os.replace(temporary,name,src_dir_fd=rootfd,dst_dir_fd=rootfd);os.fsync(rootfd)
+                    observed,meta=read_at(rootfd,name)
+                    require(observed==raw and all(meta[k]==created[k]for k in('device','inode','mode','uid','gid','links','bytes','sha256')),'readback_changed');written[name]=meta;expected_progress[name]=meta
+                finally:
+                    try:os.unlink(temporary,dir_fd=rootfd)
+                    except FileNotFoundError:pass
+            after=inventory()
+            require(all(after[n]==v for n,v in current.items()if n not in names),'unrelated_metadata_changed')
+            require(all(after[n]==written[n]for n in names),'target_metadata_changed')
+            recheck_archive()
+            receipt={'schema':'dev.xenoid.stale-system-close-host-publication/v2','package_sha256':package,
+                'worker_before_sha256':current['script_host.py']['sha256'],'worker_after_sha256':pins['script_host.py'],
+                'files_before':current,'files_after':after,'changed_names':list(names),'predecessor':previous_proof,
+                'archive':{'path':str(base/archive_name),'manifest_sha256':hashlib.sha256(manifest).hexdigest(),
+                    'metadata':archived_meta,'manifest_metadata':manifest_meta,'files':{n:value[1]for n,value in saved.items()}}}
+            receipt_raw=encode(receipt);receipt_meta=create(rootfd,receipt_name,receipt_raw)
+            require(inventory()==after and read_at(rootfd,receipt_name)==(receipt_raw,receipt_meta),'final_readback_changed')
+            require(archive_guard(archivefd)==receipt['archive']['metadata'],'archive_changed')
+            recheck_archive()
+            guard();return receipt
+        finally:os.close(archivefd)
+    finally:os.close(rootfd)
