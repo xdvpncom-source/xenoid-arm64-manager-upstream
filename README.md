@@ -1,14 +1,14 @@
 # Xenoid ARM64 Manager · Android 15
 
-## نسخهٔ ۱٫۱٫۰ برای سرور جدید
+## نسخهٔ ۱٫۲٫۰ برای سرور جدید
 
 [نصب کامل پنل و اتوماسیون](panel/README.md) روی Ubuntu 24.04 با systemd انجام می‌شود. این دستور را فقط روی سرور خالی اجرا کنید. پیش از نصب، دسترسی به پورت ۹۴۴۹ را به شبکهٔ مدیریتی خود محدود کنید.
 
 ~~~bash
-curl -fsSL https://github.com/xdvpncom-source/xenoid-arm64-manager-upstream/releases/download/v1.1.0/install-panel.sh | sudo -H bash
+curl -fsSL https://github.com/xdvpncom-source/xenoid-arm64-manager-upstream/releases/download/v1.2.0/install-panel.sh | sudo -H bash
 ~~~
 
-پنل روی پورت ۹۴۴۹ و حساب admin در دسترس است. برای خواندن رمز تولیدشده از دستور `sudo cat /etc/xenoid-fleet-panel/admin-password` استفاده کنید. سناریوی ۱۱۱ و تایمرهای بازیابی و مشاهدهٔ وضعیت VPN فعال‌اند. میزبان‌ها و APKهای خود را از داخل پنل اضافه کنید. نصب تازه به هیچ پنل قبلی متصل نمی‌شود.
+پنل روی پورت ۹۴۴۹ و حساب admin در دسترس است. برای خواندن رمز تولیدشده از دستور `sudo cat /etc/xenoid-fleet-panel/admin-password` استفاده کنید. کنترلر با ۲۲ ورکر، سناریوی ۱۱۱، بازیابی، پایش VPN و تایمر همگام‌سازی شبکه فعال است. همگام‌سازی با ثبت محلی شروع می‌شود. برای اتصال بیرونی و ورود پروفایل اختصاصی، بخش [پیکربندی خصوصی](panel/README.md) را بخوانید. میزبان‌ها و APKهای خود را از داخل پنل اضافه کنید. نصب تازه به هیچ پنل قبلی متصل نمی‌شود.
 
 ## نسخهٔ قبلی ۱٫۰٫۳ برای پنل موجود
 

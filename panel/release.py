@@ -7,7 +7,7 @@ import runpy
 import tarfile
 
 HERE = Path(__file__).resolve().parent
-VERSION = 'v1.1.0'
+VERSION = 'v1.2.0'
 ASSET = f'xenoid-panel-{VERSION}.tar.gz'
 URL = f'https://github.com/xdvpncom-source/xenoid-arm64-manager-upstream/releases/download/{VERSION}'
 BOOTSTRAP = '''#!/usr/bin/env bash

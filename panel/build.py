@@ -26,7 +26,8 @@ CONTROL = ('apk_uninstall.py', 'build_seed.py', 'device_enrollment.py', 'first_b
 COMPANION = ('controller.py', 'debug_attempts.py', 'debug_host.py', 'debug_recovery.py',
              'host.py', 'orphan_app.py', 'play.py', 'sleep_token.py')
 DEPLOY = ('fleet-control-launcher', 'xenoid-fleet-control.service', 'xenoid-fleet-panel.service',
-          'xenoid-fleet-https.service', 'nginx.conf', 'install.sh')
+          'xenoid-fleet-https.service', 'nginx.conf', 'install.sh', 'limits.conf',
+          'xenoid-foxi-network.timer', 'xenoid-foxi-network.service')
 UNITS = ('xenoid-qa-recovery.service', 'xenoid-qa-recovery.timer')
 
 
@@ -125,7 +126,8 @@ def render():
     app = paths(HERE / 'src', json.loads((HERE / 'source-files.json').read_text()))
     app.update(paths(ROOT / 'qa', QA))
     app.update(paths(ROOT / 'control', CONTROL))
-    app['static/shared-app-script.py'] = (ROOT / 'addons/assigned-vpn/assigned_vpn.py').read_bytes()
+    app['static/shared-app-script.py'] = (ROOT / 'qa/shared-app-script.py').read_bytes()
+    app['assigned_loop.py'] = (ROOT / 'addons/assigned-vpn/assigned_vpn.py').read_bytes()
     app['vpn_health.py'] = (ROOT / 'addons/foxi-network/health/vpn_health.py').read_bytes()
     app['official-host.tar.gz'] = host_archive(bridge)
     app['official_start_readiness.py'] = bridge['official_readiness']()
@@ -172,7 +174,7 @@ def render():
     result.update(paths(HERE / 'deploy', DEPLOY))
     result.update(paths(ADDON, UNITS))
     health = ROOT / 'addons/foxi-network/health'
-    readers = paths(HERE / 'network', ('inventory.py', 'host.py'))
+    readers = paths(HERE / 'network', ('inventory.py', 'host.py', 'sync.py'))
     readers.update(paths(ROOT / 'control', ('network_slots.py',)))
     result.update({'network/' + k: v for k, v in readers.items()})
     hooks = paths(health, ('collect.py', 'vpn_health.py', 'routes.py', 'observe.py'))

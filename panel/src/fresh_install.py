@@ -73,7 +73,50 @@ def publish(base, files, pins, *, owner=0):
             os.close(fd)
 
 
+def publish_policy(base, destination, policy, *, owner=0):
+    """Use only the verified policy module. Do not downgrade or replace conflicting state."""
+    if policy is None:
+        return
+    import runpy
+    sys.path.insert(0, str(base))
+    validate = runpy.run_path(str(base / 'qa_device_profile.py'))['validate_policy']
+    value = validate(policy)
+    raw = json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
+    need(value == policy and len(raw) <= 192 * 1024)
+    parent = destination.parent
+    parent.mkdir(exist_ok=True, mode=0o755)
+    info = parent.lstat()
+    need(stat.S_ISDIR(info.st_mode) and info.st_uid == owner and not info.st_mode & 0o022)
+    fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if os.path.lexists(destination):
+            info = destination.lstat()
+            need(stat.S_ISREG(info.st_mode) and info.st_uid == owner and info.st_nlink == 1
+                 and not info.st_mode & 0o077 and info.st_size <= 256 * 1024)
+            previous = json.loads(destination.read_bytes())
+            if previous == policy:
+                return
+            need(previous.get('schema') == value['schema']
+                 and type(previous.get('revision')) is int
+                 and previous['revision'] < value['revision'])
+        with tempfile.NamedTemporaryFile(dir=parent, delete=False) as handle:
+            try:
+                handle.write(raw)
+                handle.flush()
+                os.fsync(handle.fileno())
+                os.replace(handle.name, destination)
+                os.fsync(fd)
+            finally:
+                Path(handle.name).unlink(missing_ok=True)
+    finally:
+        os.close(fd)
+
+
 if __name__ == '__main__':
     pins = json.loads(sys.argv[1])
-    publish(Path('/opt/xenoid-fleet/panel-scripts'), json.load(sys.stdin), pins)
+    request = json.load(sys.stdin)
+    base = Path('/opt/xenoid-fleet/panel-scripts')
+    publish(base, request['files'], pins)
+    publish_policy(base, Path('/etc/xenoid-fleet/device-profile-policy.json'), request['policy'])
     print(pins['script_host.py'])

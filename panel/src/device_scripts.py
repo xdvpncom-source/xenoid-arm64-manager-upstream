@@ -832,7 +832,11 @@ class DeviceScripts:
         return {"events": rows, "cursor": rows[-1]["id"] if rows else after or 0}
 
     def _prepare(self, host_id, ssh):
-        if self.staged.get(host_id) is ssh:
+        saved = self.storage.get_device_profile_policy()
+        policy = saved['policy'] if saved else None
+        revision = policy['revision'] if policy else None
+        staged = self.staged.get(host_id)
+        if staged and staged[0] is ssh and staged[1] == revision:
             return
         files = {name: (SCRIPT_DIR / name).read_text(encoding="utf-8")
                  for name in ("qa_vpn_probe.py", "qa_lifecycle.py", "qa_input_ready.py", "qa_ui_reader.py", "qa_google_reset.py", "script_runtime.py", "shared_policy.py",
@@ -841,8 +845,8 @@ class DeviceScripts:
         import upstream_panel
         files = upstream_panel.automation_files(ssh, files)
         from fresh_worker import stage
-        stage(ssh, files)
-        self.staged[host_id] = ssh
+        stage(ssh, files, policy=policy)
+        self.staged[host_id] = (ssh, revision)
 
     @staticmethod
     def _remote(ssh, args, body=None, *, timeout=45):

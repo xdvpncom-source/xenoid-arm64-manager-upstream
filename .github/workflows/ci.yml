@@ -76,6 +76,10 @@ jobs:
         run: python tests/native/statfs-readiness/run.py "$GITHUB_WORKSPACE/native-core"
 
   panel:
+    strategy:
+      fail-fast: false
+      matrix:
+        setup: [empty, private]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -91,18 +95,26 @@ jobs:
           sha256sum --strict -c SHA256SUMS
           bash -n install-panel.sh
           mkdir unpack
-          tar -xzf xenoid-panel-v1.1.0.tar.gz -C unpack
+          tar -xzf xenoid-panel-v1.2.0.tar.gz -C unpack
           bash unpack/install.sh --check
-      - name: Install on a disposable Ubuntu system and verify both timers
+      - name: Supply a synthetic offline policy on the optional-input runner
+        if: matrix.setup == 'private'
+        run: |
+          sudo install -d -m 0700 /root/xenoid-install
+          echo '{"schema":"dev.xenoid.profile-policy/v1","enabled":true,"revision":4,"fields":{"battery.level":{"enabled":true,"values":[60]}}}' > "$RUNNER_TEMP/policy.json"
+          sudo install -m 0600 "$RUNNER_TEMP/policy.json" /root/xenoid-install/profile-policy.json
+      - name: Install on a disposable Ubuntu system and verify all timers
+        env:
+          SETUP: ${{ matrix.setup }}
         run: |
           cd "$RUNNER_TEMP/assets"
           sudo bash unpack/install.sh
-          for unit in xenoid-fleet-panel xenoid-fleet-control xenoid-fleet-https xenoid-qa-recovery.timer xenoid-vpn-health.timer; do
+          for unit in xenoid-fleet-panel xenoid-fleet-control xenoid-fleet-https xenoid-qa-recovery.timer xenoid-vpn-health.timer xenoid-foxi-network.timer; do
             systemctl is-enabled "$unit"
             systemctl is-active "$unit"
           done
-          sudo /usr/bin/python3 -IB "$GITHUB_WORKSPACE/panel/tests/smoke.py"
+          sudo /opt/xenoid-fleet-panel/current/venv/bin/python -IB "$GITHUB_WORKSPACE/panel/tests/smoke.py" "$SETUP"
           sudo bash unpack/install.sh && exit 1 || test "$?" -eq 3
-          sudo /usr/bin/python3 -IB "$GITHUB_WORKSPACE/panel/tests/smoke.py"
+          sudo /opt/xenoid-fleet-panel/current/venv/bin/python -IB "$GITHUB_WORKSPACE/panel/tests/smoke.py" "$SETUP"
       - name: Check worker compatibility, authentication, Stop, and refusal to overwrite
         run: /opt/xenoid-fleet-panel/current/venv/bin/python -B -m unittest discover -s panel/tests -v

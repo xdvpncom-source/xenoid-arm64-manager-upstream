@@ -2,6 +2,7 @@
   "apk_replacement.py",
   "apks.py",
   "app.py",
+  "bootstrap_config.py",
   "chrome_baseline.py",
   "control_wire.py",
   "controller.py",

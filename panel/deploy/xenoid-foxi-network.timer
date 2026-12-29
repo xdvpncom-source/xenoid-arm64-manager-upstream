@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh Foxi network selection on xenoid
+
+[Timer]
+OnBootSec=35s
+OnUnitInactiveSec=40s
+AccuracySec=3s
+
+[Install]
+WantedBy=timers.target

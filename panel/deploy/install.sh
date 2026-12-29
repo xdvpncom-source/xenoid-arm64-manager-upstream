@@ -22,13 +22,15 @@ ctl=xenoid-fleetctl
 web=xenoid-fleetweb
 group=xenoid-fleet-control
 services=(xenoid-fleet-control.service xenoid-fleet-panel.service xenoid-fleet-https.service)
-timers=(xenoid-qa-recovery.timer xenoid-vpn-health.timer)
-units=("${services[@]}" "${timers[@]}" xenoid-qa-recovery.service xenoid-vpn-health.service)
+timers=(xenoid-qa-recovery.timer xenoid-vpn-health.timer xenoid-foxi-network.timer)
+units=("${services[@]}" "${timers[@]}" xenoid-qa-recovery.service xenoid-vpn-health.service xenoid-foxi-network.service)
 refuse() { echo 'Existing Fleet installation or reserved path. Refusing to overwrite.' >&2; exit 3; }
 exec 9>/run/xenoid-fleet-install.lock
 flock -n 9 || refuse
 for path in "$base" "$cfg" "$state" "$network" /var/lib/xenoid-fleet-panel-web \
             /run/xenoid-fleet-control /run/xenoid-vpn-health /usr/local/bin/fleet-control \
+            /etc/xenoid-foxi-network /var/lib/xenoid-foxi-network \
+            /etc/systemd/system/xenoid-fleet-control.service.d \
             /etc/tmpfiles.d/xenoid-vpn-health.conf; do
     [[ ! -e $path && ! -L $path ]] || refuse
 done
@@ -65,7 +67,7 @@ apt-get install -y --no-install-recommends python3-venv openssl ca-certificates 
 unmask_default
 trap - EXIT
 test -x /usr/bin/aapt
-# Resolve dependencies before claiming paths or creating service accounts.
+# Install only files listed in the verified release manifest.
 mkdir -m 755 "$base"
 trap 'echo "Installation incomplete. Inspect the error before retrying. No existing state was replaced." >&2' ERR
 for tree in current loop-recovery network; do
@@ -101,10 +103,9 @@ install -m 0644 nginx.conf "$cfg/"
 )
 chgrp "$web" "$cfg/admin-password"
 chmod 0640 "$cfg/admin-password"
-(
-    cd "$current"
-    runuser -u "$ctl" -- env FLEET_CONTROL_DATA="$state" "$python" -B seed_shared.py
-)
+install -d -o "$ctl" -g "$group" -m 0700 /var/lib/xenoid-foxi-network
+install -D -m 0644 limits.conf /etc/systemd/system/xenoid-fleet-control.service.d/limits.conf
+"$python" -IB "$current/bootstrap_config.py"
 install -m 0755 fleet-control-launcher /usr/local/bin/fleet-control
 install -m 0644 "${units[@]}" /etc/systemd/system/
 install -m 0644 xenoid-vpn-health.conf /etc/tmpfiles.d/
@@ -113,7 +114,9 @@ systemctl daemon-reload
 systemctl enable --now "${services[@]}"
 curl -fsS --noproxy '*' --cacert "$cfg/server.crt" --retry 15 --retry-all-errors --retry-delay 1 \
     --max-time 5 https://127.0.0.1:9449/api/session >/dev/null
-systemctl start xenoid-qa-recovery.service xenoid-vpn-health.service
+systemctl start xenoid-qa-recovery.service xenoid-vpn-health.service xenoid-foxi-network.service
+systemctl show -p Environment --value xenoid-fleet-control.service | grep -qw 'FLEET_CONTROL_WORKERS=22'
+test -s /var/lib/xenoid-foxi-network/status.json
 systemctl enable --now "${timers[@]}"
 for unit in "${services[@]}" "${timers[@]}"; do systemctl is-active --quiet "$unit"; done
 echo 'Fleet is ready at https://SERVER-IP:9449/ (admin).'

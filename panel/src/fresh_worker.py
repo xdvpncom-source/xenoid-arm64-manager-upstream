@@ -39,14 +39,15 @@ def compose(files):
     return {**files, **helpers, 'script_host.py': worker}
 
 
-def stage(ssh, files):
+def stage(ssh, files, *, policy=None):
     result = compose(files)
     pins = json.loads((ROOT / 'native-pins.json').read_bytes())
     actual = {name: digest(raw) for name, raw in result.items()}
     if actual not in pins:
         raise RemoteError('Unexpected helper set for Pixel 6 Pro A15')
     code = (ROOT / 'fresh_install.py').read_text(encoding='utf-8')
+    request = {'files': result, 'policy': policy}
     reply = ssh.root(['python3', '-IB', '-c', code, json.dumps(actual)],
-                     stdin=json.dumps(result).encode(), timeout=35, capture=4096)
+                     stdin=json.dumps(request, allow_nan=False).encode(), timeout=35, capture=4096)
     if reply.code or reply.stdout.strip() != FINAL.encode():
         raise RemoteError('Could not verify the fresh worker. Existing or changed installations require separate review.')
